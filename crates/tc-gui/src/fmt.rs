@@ -19,7 +19,7 @@ use tc_remote::Prompt;
 use unicode_width::{UnicodeWidthChar, UnicodeWidthStr};
 
 use crate::app::{
-    App, Filter, FormRow, Found, Input, ListRow, Mode, Ncdu, Step, Sync, Top, Xfer, list_rows,
+    App, Filter, FormRow, Found, Input, ListRow, Mode, Ncdu, Op, Step, Sync, Top, Xfer, list_rows,
 };
 use tc_core::sync::{Item, Status};
 use tc_core::top::{Criteria, Proc, ProcSort};
@@ -252,6 +252,17 @@ fn text<'a>(title: &'a str, text: String) -> Option<Dialog<'a>> {
     Some(Dialog::Text { title, text })
 }
 
+/// Question above the path of the copy / move / pack / unpack prompt.
+fn transfer_head(op: Op, n: usize) -> String {
+    match op {
+        Op::Pack => format!(
+            "Pack {n} item(s) into the new archive (type by extension: .zip .tar .tar.gz .tar.bz2 .tar.xz; one file: .gz .bz2 .xz):"
+        ),
+        Op::Unpack => format!("Unpack {n} archive(s) into the directory:"),
+        _ => format!("{} {n} item(s) to (edit name or directory):", op.verb()),
+    }
+}
+
 /// Popup of `app.mode`; `None` for modes without one (Found and Ncdu draw full screen).
 pub fn dialog(app: &App) -> Option<Dialog<'_>> {
     match &app.mode {
@@ -264,16 +275,9 @@ pub fn dialog(app: &App) -> Option<Dialog<'_>> {
                 tc_core::settings::FILES.join(", ")
             ),
         ),
-        Mode::Transfer(op, targets, l) => edit(
-            op.verb(),
-            &format!(
-                "{} {} item(s) to (edit name or directory):",
-                op.verb(),
-                targets.len()
-            ),
-            l,
-            OK_CANCEL,
-        ),
+        Mode::Transfer(op, targets, l) => {
+            edit(op.verb(), &transfer_head(*op, targets.len()), l, OK_CANCEL)
+        }
         Mode::Mkdir(l) => edit("Make directory", "", l, OK_CANCEL),
         Mode::Link(a) => edit(a.title(), "", &a.line, OK_CANCEL),
         Mode::NewFile(l) => edit(

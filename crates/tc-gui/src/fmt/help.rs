@@ -145,6 +145,18 @@ Symlink         (F9 File) link to the cursor entry in the other
                 panel's directory; asks the target, then the link
                 path; never replaces; local panels only
 Hard link       (F9 File) same for a hard link; files only
+Alt+F5          pack marked entries (else the cursor one) into
+                a new archive, by default in the other panel;
+                type by extension: .zip .tar .tar.gz .tar.bz2
+                .tar.xz, one file also .gz .bz2 .xz; symlinks
+                stored as links, devices / FIFOs skipped; never
+                replaces a file; local panels only
+Alt+F6          unpack marked archives (else the cursor one) into
+                a directory, by default the other panel's; refuses
+                when a top-level name exists there; links skipped
+Alt+Shift+F6    unpack each marked archive into a new directory
+                beside it, named without the ending (logs.tar.gz:
+                logs/); no question; refuses as Alt+F6
 Alt+Enter       properties of marked entries, else the cursor
                 entry (F9 File): Unix mode, owner, group;
                 elsewhere read-only; local panels only

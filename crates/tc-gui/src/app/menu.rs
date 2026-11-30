@@ -131,6 +131,13 @@ pub const MENUS: [(&str, &[MenuItem]); 5] = [
             ("Multi-rename        Ctrl+M", KeyCode::Char('m'), C),
             ("Make directory      F7", KeyCode::F(7), N),
             ("Delete              F8", KeyCode::F(8), N),
+            ("Pack                Alt+F5", KeyCode::F(5), A),
+            ("Unpack              Alt+F6", KeyCode::F(6), A),
+            (
+                "Unpack here         Alt+Shift+F6",
+                KeyCode::F(6),
+                A.union(S),
+            ),
             // no shortcut: `Null` is never typed, only sent by these entries and F1 help
             ("Symlink", KeyCode::Null, C),
             ("Hard link", KeyCode::Null, C.union(A)),

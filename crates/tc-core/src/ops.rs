@@ -10,6 +10,7 @@ use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use crate::{Error, Result, io_err};
 
 mod copy;
+pub(crate) use copy::is_special;
 use copy::{copy_file, copy_tree};
 
 /// Copy chunk: bounds memory and the delay until a cancel is noticed.

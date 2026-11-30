@@ -1,0 +1,400 @@
+//! Pack files and directories into a new archive (zip, tar, tar.gz / bz2 / xz, or one `.gz`,
+//! `.bz2`, `.xz` file); the format comes from the target's extension. Written to a `.tc-tmp-*`
+//! file next to the target, renamed into place only when complete; never replaces a file.
+
+use std::fs::{self, File};
+use std::io::{self, BufWriter, Read, Write};
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::time::SystemTime;
+
+use super::{Codec, Format, err};
+use crate::ops::is_special;
+use crate::{Error, Result, io_err};
+
+/// One thing to store: where it is on disk and its `/`-separated name in the archive.
+struct Item {
+    path: PathBuf,
+    name: String,
+    meta: fs::Metadata,
+}
+
+/// Counts bytes read and stops on cancel.
+struct Feed<'a, R> {
+    r: R,
+    progress: &'a AtomicU64,
+    cancel: &'a AtomicBool,
+}
+
+impl<R: Read> Read for Feed<'_, R> {
+    fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+        if self.cancel.load(Ordering::Relaxed) {
+            return Err(io::Error::other("cancelled"));
+        }
+        let n = self.r.read(buf)?;
+        self.progress.fetch_add(n as u64, Ordering::Relaxed);
+        Ok(n)
+    }
+}
+
+/// Compressing writer for a tar or a single file.
+enum Enc<W: Write> {
+    None(W),
+    Gz(flate2::write::GzEncoder<W>),
+    Bz2(bzip2::write::BzEncoder<W>),
+    Xz(Box<lzma_rust2::XzWriter<W>>),
+}
+
+impl<W: Write> Enc<W> {
+    fn new(c: Codec, w: W) -> Result<Self> {
+        Ok(match c {
+            Codec::None => Self::None(w),
+            Codec::Gz => Self::Gz(flate2::write::GzEncoder::new(
+                w,
+                flate2::Compression::default(),
+            )),
+            Codec::Bz2 => Self::Bz2(bzip2::write::BzEncoder::new(
+                w,
+                bzip2::Compression::default(),
+            )),
+            Codec::Xz => Self::Xz(Box::new(
+                lzma_rust2::XzWriter::new(w, lzma_rust2::XzOptions::with_preset(6)).map_err(err)?,
+            )),
+        })
+    }
+
+    fn finish(self) -> Result<W> {
+        match self {
+            Self::None(w) => Ok(w),
+            Self::Gz(e) => e.finish().map_err(err),
+            Self::Bz2(e) => e.finish().map_err(err),
+            Self::Xz(e) => e.finish().map_err(err),
+        }
+    }
+}
+
+impl<W: Write> Write for Enc<W> {
+    fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
+        match self {
+            Self::None(w) => w.write(buf),
+            Self::Gz(e) => e.write(buf),
+            Self::Bz2(e) => e.write(buf),
+            Self::Xz(e) => e.write(buf),
+        }
+    }
+
+    fn flush(&mut self) -> io::Result<()> {
+        match self {
+            Self::None(w) => w.flush(),
+            Self::Gz(e) => e.flush(),
+            Self::Bz2(e) => e.flush(),
+            Self::Xz(e) => e.flush(),
+        }
+    }
+}
+
+/// `srcs` (files, directories with all below, symlinks as links; devices, FIFOs and sockets
+/// skipped) into the new archive `target`, each under its own name. `progress` counts bytes read.
+pub fn pack(
+    srcs: &[PathBuf],
+    target: &Path,
+    progress: &AtomicU64,
+    cancel: &AtomicBool,
+) -> Result<()> {
+    let format = Format::detect(target).ok_or_else(|| {
+        err("unknown archive type: use .zip, .tar, .tar.gz, .tar.bz2, .tar.xz, .gz, .bz2 or .xz")
+    })?;
+    if fs::symlink_metadata(target).is_ok() {
+        return Err(err(format!("{} exists", target.display())));
+    }
+    let dir = match target.parent() {
+        Some(d) if !d.as_os_str().is_empty() => d,
+        _ => Path::new("."),
+    };
+    let tmp = tempfile::Builder::new()
+        .prefix(".tc-tmp-")
+        .tempfile_in(dir)
+        .map_err(io_err(dir))?;
+    let skip = fs::canonicalize(tmp.path()).unwrap_or_else(|_| tmp.path().to_owned());
+    let mut items = Vec::new();
+    for src in srcs {
+        let name = src
+            .file_name()
+            .ok_or_else(|| err(format!("{}: no name", src.display())))?;
+        walk(src, name.to_string_lossy().into_owned(), &skip, &mut items)?;
+    }
+    let out = BufWriter::new(tmp.as_file().try_clone().map_err(io_err(tmp.path()))?);
+    let res = match format {
+        Format::Zip => write_zip(&items, out, progress, cancel),
+        Format::Tar(c) => write_tar(&items, Enc::new(c, out)?, progress, cancel),
+        Format::Single(c) => match items.as_slice() {
+            [one] if one.meta.is_file() => write_single(one, Enc::new(c, out)?, progress, cancel),
+            _ => Err(err(
+                "compresses one file only: use .tar.gz etc. for several",
+            )),
+        },
+    };
+    if cancel.load(Ordering::Relaxed) {
+        return Err(Error::Cancelled);
+    }
+    res?;
+    tmp.persist_noclobber(target)
+        .map_err(|e| err(format!("{}: {}", target.display(), e.error)))?;
+    Ok(())
+}
+
+/// `path` and, for a directory, everything below it (symlinks not followed).
+fn walk(path: &Path, name: String, skip: &Path, items: &mut Vec<Item>) -> Result<()> {
+    let meta = fs::symlink_metadata(path).map_err(io_err(path))?;
+    if is_special(&meta) || fs::canonicalize(path).is_ok_and(|p| p == skip) {
+        return Ok(());
+    }
+    let is_dir = meta.is_dir();
+    items.push(Item {
+        path: path.to_owned(),
+        name: name.clone(),
+        meta,
+    });
+    if is_dir {
+        let mut children: Vec<_> = fs::read_dir(path)
+            .map_err(io_err(path))?
+            .collect::<io::Result<_>>()
+            .map_err(io_err(path))?;
+        children.sort_by_key(fs::DirEntry::file_name);
+        for c in children {
+            let child = format!("{name}/{}", c.file_name().to_string_lossy());
+            walk(&c.path(), child, skip, items)?;
+        }
+    }
+    Ok(())
+}
+
+fn feed<'a>(
+    path: &Path,
+    progress: &'a AtomicU64,
+    cancel: &'a AtomicBool,
+) -> Result<Feed<'a, File>> {
+    let r = File::open(path).map_err(io_err(path))?;
+    Ok(Feed {
+        r,
+        progress,
+        cancel,
+    })
+}
+
+/// Zip stores local time without a zone.
+fn zip_time(t: SystemTime) -> Option<zip::DateTime> {
+    let d = jiff::ZonedDateTime::try_from(t).ok()?;
+    let b = |v: i8| u8::try_from(v).ok();
+    zip::DateTime::from_date_and_time(
+        u16::try_from(d.year()).ok()?,
+        b(d.month())?,
+        b(d.day())?,
+        b(d.hour())?,
+        b(d.minute())?,
+        b(d.second())?,
+    )
+    .ok()
+}
+
+fn write_zip(
+    items: &[Item],
+    out: impl Write + io::Seek,
+    progress: &AtomicU64,
+    cancel: &AtomicBool,
+) -> Result<()> {
+    let mut z = zip::ZipWriter::new(out);
+    for it in items {
+        let mut o = zip::write::SimpleFileOptions::default()
+            .compression_method(zip::CompressionMethod::Deflated)
+            .large_file(it.meta.len() >= u64::from(u32::MAX));
+        if let Some(t) = it.meta.modified().ok().and_then(zip_time) {
+            o = o.last_modified_time(t);
+        }
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            o = o.unix_permissions(it.meta.permissions().mode() & 0o7777);
+        }
+        let t = it.meta.file_type();
+        if t.is_symlink() {
+            let to = fs::read_link(&it.path).map_err(io_err(&it.path))?;
+            z.add_symlink(&it.name, to.to_string_lossy(), o)
+                .map_err(err)?;
+        } else if t.is_dir() {
+            z.add_directory(format!("{}/", it.name), o).map_err(err)?;
+        } else {
+            z.start_file(&it.name, o).map_err(err)?;
+            io::copy(&mut feed(&it.path, progress, cancel)?, &mut z).map_err(io_err(&it.path))?;
+        }
+    }
+    z.finish().map_err(err)?.flush().map_err(err)
+}
+
+fn write_tar<W: Write>(
+    items: &[Item],
+    out: Enc<W>,
+    progress: &AtomicU64,
+    cancel: &AtomicBool,
+) -> Result<()> {
+    let mut b = tar::Builder::new(out);
+    b.follow_symlinks(false);
+    for it in items {
+        let mut h = tar::Header::new_gnu();
+        h.set_metadata(&it.meta);
+        let res = if it.meta.file_type().is_symlink() {
+            let to = fs::read_link(&it.path).map_err(io_err(&it.path))?;
+            b.append_link(&mut h, &it.name, to)
+        } else if it.meta.is_dir() {
+            h.set_size(0);
+            b.append_data(&mut h, &it.name, io::empty())
+        } else {
+            b.append_data(&mut h, &it.name, feed(&it.path, progress, cancel)?)
+        };
+        res.map_err(io_err(&it.path))?;
+    }
+    let mut w = b.into_inner().map_err(err)?.finish()?;
+    w.flush().map_err(err)
+}
+
+fn write_single<W: Write>(
+    it: &Item,
+    mut out: Enc<W>,
+    progress: &AtomicU64,
+    cancel: &AtomicBool,
+) -> Result<()> {
+    io::copy(&mut feed(&it.path, progress, cancel)?, &mut out).map_err(io_err(&it.path))?;
+    out.finish()?.flush().map_err(err)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::super::Archive;
+    use super::*;
+
+    fn no() -> (AtomicU64, AtomicBool) {
+        (AtomicU64::new(0), AtomicBool::new(false))
+    }
+
+    fn tree(root: &Path) -> PathBuf {
+        let d = root.join("d");
+        fs::create_dir_all(d.join("e")).unwrap();
+        fs::create_dir(d.join("empty")).unwrap();
+        fs::write(d.join("e/deep.txt"), "deep").unwrap();
+        fs::write(d.join("top.txt"), "top").unwrap();
+        d
+    }
+
+    #[test]
+    fn pack_every_format_and_read_back() {
+        let tmp = tempfile::tempdir().unwrap();
+        let d = tree(tmp.path());
+        let one = tmp.path().join("one.txt");
+        fs::write(&one, "single").unwrap();
+        let (p, c) = no();
+        for ext in ["zip", "tar", "tar.gz", "tar.bz2", "tar.xz"] {
+            let target = tmp.path().join(format!("out.{ext}"));
+            pack(&[d.clone(), one.clone()], &target, &p, &c).unwrap();
+            let a = Archive::open(&target, &p, &c).unwrap();
+            let mut names: Vec<_> = a.items.iter().map(|i| i.path.clone()).collect();
+            names.sort();
+            assert_eq!(
+                names,
+                [
+                    "d",
+                    "d/e",
+                    "d/e/deep.txt",
+                    "d/empty",
+                    "d/top.txt",
+                    "one.txt"
+                ],
+                "{ext}"
+            );
+            let (_t, f) = a.extract_temp("d/e/deep.txt", u64::MAX, &p, &c).unwrap();
+            assert_eq!(fs::read(f).unwrap(), b"deep", "{ext}");
+        }
+        for ext in ["gz", "bz2", "xz"] {
+            let target = tmp.path().join(format!("one.txt.{ext}"));
+            pack(std::slice::from_ref(&one), &target, &p, &c).unwrap();
+            let a = Archive::open(&target, &p, &c).unwrap();
+            let (_t, f) = a.extract_temp("one.txt", u64::MAX, &p, &c).unwrap();
+            assert_eq!(fs::read(f).unwrap(), b"single", "{ext}");
+            // a directory or several files cannot be one compressed file
+            let bad = tmp.path().join(format!("d.{ext}"));
+            assert!(pack(std::slice::from_ref(&d), &bad, &p, &c).is_err());
+            assert!(!bad.exists());
+        }
+    }
+
+    #[test]
+    fn unpack_writes_all_and_refuses_existing_names() {
+        let tmp = tempfile::tempdir().unwrap();
+        let d = tree(tmp.path());
+        let (p, c) = no();
+        let target = tmp.path().join("x.tar.gz");
+        pack(std::slice::from_ref(&d), &target, &p, &c).unwrap();
+        let a = Archive::open(&target, &p, &c).unwrap();
+        let out = tmp.path().join("out");
+        a.unpack(&out, &p, &c).unwrap();
+        assert_eq!(fs::read(out.join("d/e/deep.txt")).unwrap(), b"deep");
+        assert!(out.join("d/empty").is_dir());
+        fs::write(out.join("d/top.txt"), "mine").unwrap();
+        assert!(a.unpack(&out, &p, &c).is_err()); // d exists: nothing written
+        assert_eq!(fs::read(out.join("d/top.txt")).unwrap(), b"mine");
+    }
+
+    #[test]
+    fn never_replaces_and_leaves_no_temp_on_failure() {
+        let tmp = tempfile::tempdir().unwrap();
+        let d = tree(tmp.path());
+        let target = tmp.path().join("x.zip");
+        fs::write(&target, "mine").unwrap();
+        let (p, c) = no();
+        assert!(pack(std::slice::from_ref(&d), &target, &p, &c).is_err());
+        assert_eq!(fs::read(&target).unwrap(), b"mine");
+        // unknown type and missing source: no archive, no temp file left
+        assert!(pack(std::slice::from_ref(&d), &tmp.path().join("x.rar"), &p, &c).is_err());
+        let gone = tmp.path().join("gone");
+        assert!(pack(&[gone], &tmp.path().join("y.tar"), &p, &c).is_err());
+        c.store(true, Ordering::Relaxed);
+        let cancelled = tmp.path().join("z.tar");
+        assert!(matches!(
+            pack(std::slice::from_ref(&d), &cancelled, &p, &c),
+            Err(Error::Cancelled)
+        ));
+        let left: Vec<_> = fs::read_dir(tmp.path())
+            .unwrap()
+            .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
+            .filter(|n| n.starts_with(".tc-tmp-") || n == "y.tar" || n == "z.tar")
+            .collect();
+        assert!(left.is_empty(), "{left:?}");
+    }
+
+    #[test]
+    fn packing_into_the_packed_dir_skips_the_archive_itself() {
+        let tmp = tempfile::tempdir().unwrap();
+        let d = tree(tmp.path());
+        let target = d.join("self.tar");
+        let (p, c) = no();
+        pack(std::slice::from_ref(&d), &target, &p, &c).unwrap();
+        let a = Archive::open(&target, &p, &c).unwrap();
+        assert!(a.items.iter().all(|i| !i.path.contains(".tc-tmp-")));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn symlinks_are_stored_as_links() {
+        let tmp = tempfile::tempdir().unwrap();
+        let d = tree(tmp.path());
+        std::os::unix::fs::symlink("top.txt", d.join("link")).unwrap();
+        std::os::unix::fs::symlink("/nowhere", d.join("dangling")).unwrap();
+        let (p, c) = no();
+        for ext in ["zip", "tar"] {
+            let target = tmp.path().join(format!("l.{ext}"));
+            pack(std::slice::from_ref(&d), &target, &p, &c).unwrap();
+            let a = Archive::open(&target, &p, &c).unwrap();
+            let links: Vec<_> = a.items.iter().filter(|i| i.link).map(|i| &i.path).collect();
+            assert_eq!(links.len(), 2, "{ext}");
+        }
+    }
+}

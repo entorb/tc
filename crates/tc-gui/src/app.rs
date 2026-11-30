@@ -31,10 +31,12 @@ mod editor;
 mod help;
 mod link;
 mod menu;
+mod pack;
 mod panel_filter;
 mod popular;
 mod props;
 mod tabs;
+mod tc_keys;
 mod tools;
 mod update;
 mod widgets;
@@ -68,6 +70,10 @@ pub enum Op {
     Copy,
     Move,
     Delete,
+    /// Alt+F5: marked entries into a new archive.
+    Pack,
+    /// Alt+F6: archives into a directory.
+    Unpack,
 }
 
 impl Op {
@@ -76,6 +82,8 @@ impl Op {
             Op::Copy => "Copy",
             Op::Move => "Move",
             Op::Delete => "Delete",
+            Op::Pack => "Pack",
+            Op::Unpack => "Unpack",
         }
     }
 }
@@ -185,6 +193,8 @@ enum Done {
     HostFiles(Option<Vec<PathBuf>>),
     /// File properties applied (what was done before an error stays done).
     Props(tc_core::Result<()>),
+    /// Pack or unpack finished.
+    Packed(tc_core::Result<()>),
 }
 
 pub struct App {
@@ -422,6 +432,9 @@ impl App {
             Mode::Settings(form) => self.settings_key(key, form),
             Mode::Props(form) => self.props_key(key, form),
             Mode::Transfer(op, targets, mut text) => match key.code {
+                KeyCode::Enter if matches!(op, Op::Pack | Op::Unpack) => {
+                    self.pack_run(op, targets, &text.text)
+                }
                 KeyCode::Enter => self.run(op, &targets, &text.text),
                 KeyCode::Esc => {}
                 _ => {
@@ -593,6 +606,9 @@ impl App {
         let alt = key.modifiers.contains(KeyModifiers::ALT);
         let shift = key.modifiers.contains(KeyModifiers::SHIFT);
         let ctrl = key.modifiers.contains(KeyModifiers::CONTROL);
+        if self.tc_key(key) {
+            return;
+        }
         match key.code {
             KeyCode::F(4) if shift => self.new_file_prompt(),
             KeyCode::Null if ctrl => self.link_open(alt),
@@ -1374,7 +1390,7 @@ impl App {
             Done::Loaded(Err(e)) => self.mode = Mode::Message(e.to_string()),
             Done::HostFiles(Some(host)) => self.paste_with(host),
             Done::HostFiles(None) => {}
-            Done::Props(result) => {
+            Done::Props(result) | Done::Packed(result) => {
                 let error = result.err().filter(|e| !matches!(e, Error::Cancelled));
                 self.finish(error.map(|e| e.to_string()));
             }

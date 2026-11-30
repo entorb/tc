@@ -16,6 +16,9 @@ pub use tempfile::TempDir;
 use crate::panel::Entry;
 use crate::{Error, Result, io_err};
 
+mod pack;
+pub use pack::pack;
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Codec {
     None,
@@ -33,31 +36,41 @@ pub enum Format {
     Single(Codec),
 }
 
+/// Archive name endings, longest first where one ends another (`.tar.gz` before `.gz`).
+const SUFFIXES: [(&str, Format); 12] = [
+    (".zip", Format::Zip),
+    (".tar.gz", Format::Tar(Codec::Gz)),
+    (".tgz", Format::Tar(Codec::Gz)),
+    (".tar.bz2", Format::Tar(Codec::Bz2)),
+    (".tbz2", Format::Tar(Codec::Bz2)),
+    (".tbz", Format::Tar(Codec::Bz2)),
+    (".tar.xz", Format::Tar(Codec::Xz)),
+    (".txz", Format::Tar(Codec::Xz)),
+    (".tar", Format::Tar(Codec::None)),
+    (".gz", Format::Single(Codec::Gz)),
+    (".bz2", Format::Single(Codec::Bz2)),
+    (".xz", Format::Single(Codec::Xz)),
+];
+
 impl Format {
     /// By file name extension.
     pub fn detect(name: &Path) -> Option<Self> {
-        let n = name.file_name()?.to_string_lossy().to_lowercase();
-        let ends = |s: &[&str]| s.iter().any(|s| n.ends_with(s));
-        Some(if ends(&[".zip"]) {
-            Self::Zip
-        } else if ends(&[".tar.gz", ".tgz"]) {
-            Self::Tar(Codec::Gz)
-        } else if ends(&[".tar.bz2", ".tbz2", ".tbz"]) {
-            Self::Tar(Codec::Bz2)
-        } else if ends(&[".tar.xz", ".txz"]) {
-            Self::Tar(Codec::Xz)
-        } else if ends(&[".tar"]) {
-            Self::Tar(Codec::None)
-        } else if ends(&[".gz"]) {
-            Self::Single(Codec::Gz)
-        } else if ends(&[".bz2"]) {
-            Self::Single(Codec::Bz2)
-        } else if ends(&[".xz"]) {
-            Self::Single(Codec::Xz)
-        } else {
-            return None;
-        })
+        split(name).map(|(_, f)| f)
     }
+
+    /// File name without its archive ending (`a.tar.gz` gives `a`); `None` when no archive.
+    pub fn stem(name: &Path) -> Option<String> {
+        split(name).map(|(stem, _)| stem)
+    }
+}
+
+fn split(name: &Path) -> Option<(String, Format)> {
+    let n = name.file_name()?.to_string_lossy();
+    let lower = n.to_lowercase();
+    let (suffix, f) = SUFFIXES.iter().find(|(s, _)| lower.ends_with(s))?;
+    // the ending is ASCII, so it is as long in the original name
+    let stem = n.get(..n.len().checked_sub(suffix.len())?)?;
+    Some((stem.to_owned(), *f))
 }
 
 #[derive(Debug)]
@@ -429,6 +442,26 @@ impl Archive {
         }
         Ok((tmp, out))
     }
+
+    /// Everything into the directory `dest` (made if missing). Refuses before writing anything
+    /// when a top-level name already exists there; `progress` counts bytes written.
+    pub fn unpack(&self, dest: &Path, progress: &AtomicU64, cancel: &AtomicBool) -> Result<()> {
+        let top = self.list("");
+        if let Some(e) = top
+            .iter()
+            .find(|e| fs::symlink_metadata(dest.join(&e.name)).is_ok())
+        {
+            let name = dest.join(&e.name);
+            return Err(err(format!("{} exists", name.display())));
+        }
+        fs::create_dir_all(dest).map_err(io_err(dest))?;
+        // links are listed but never written
+        for e in top.iter().filter(|e| !e.is_symlink) {
+            let inner = e.name.to_string_lossy();
+            self.extract(&inner, &dest.join(&e.name), u64::MAX, progress, cancel)?;
+        }
+        Ok(())
+    }
 }
 
 #[cfg(test)]
@@ -613,5 +646,10 @@ mod tests {
         assert_eq!(d("x.gz"), Some(Format::Single(Codec::Gz)));
         assert_eq!(d("x.bz2"), Some(Format::Single(Codec::Bz2)));
         assert_eq!(d("x.txt"), None);
+        let s = |n: &str| Format::stem(Path::new(n));
+        assert_eq!(s("Logs.TAR.GZ").as_deref(), Some("Logs"));
+        assert_eq!(s("a.b.zip").as_deref(), Some("a.b"));
+        assert_eq!(s("x.txt.xz").as_deref(), Some("x.txt"));
+        assert_eq!(s("x.txt"), None);
     }
 }
