@@ -1381,6 +1381,7 @@ mod tests {
             query: find::Query::default(),
             rx: mpsc::channel().1,
             cancel: Arc::default(),
+            branch: false,
         });
         alt(&mut app, KeyCode::Right);
         assert_eq!(app.note, "next / previous file: panel files only");

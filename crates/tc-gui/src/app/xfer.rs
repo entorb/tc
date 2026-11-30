@@ -306,7 +306,7 @@ impl App {
     pub(super) fn confirm(&mut self, op: Op) {
         let in_archive = |i: usize| self.panels[i].archive().is_some();
         if (in_archive(self.active) && op != Op::Copy)
-            || (in_archive(1 - self.active) && op != Op::Delete)
+            || (in_archive(1 - self.active) && !matches!(op, Op::Delete | Op::Wipe))
         {
             self.mode = Mode::Message(READ_ONLY.into());
             return;
@@ -316,6 +316,10 @@ impl App {
             [] => {}
             _ if op == Op::Delete => {
                 let text = self.delete_question();
+                self.mode = Mode::Confirm(op, targets, text);
+            }
+            _ if op == Op::Wipe => {
+                let text = self.wipe_question();
                 self.mode = Mode::Confirm(op, targets, text);
             }
             [one] => {
@@ -346,6 +350,13 @@ impl App {
             recursive,
             self.panels[self.active].remote().is_some(),
         )
+    }
+
+    /// Shift+F8: the delete question without the trash.
+    fn wipe_question(&self) -> String {
+        let text = self.delete_question();
+        let question = text.split("\n\n").next().unwrap_or_default();
+        format!("{question}\n\n[p/Enter] Delete permanently   [Esc] Cancel")
     }
 
     pub(super) fn delete(&mut self, targets: &[PathBuf], to_trash: bool) {
@@ -594,8 +605,9 @@ impl App {
         code: KeyCode,
     ) {
         match code {
+            KeyCode::Enter if op == Op::Wipe => self.delete(&targets, false),
             KeyCode::Char('y' | 'Y') | KeyCode::Enter
-                if self.panels[self.active].remote().is_none() =>
+                if self.panels[self.active].remote().is_none() && op == Op::Delete =>
             {
                 self.delete(&targets, true)
             }

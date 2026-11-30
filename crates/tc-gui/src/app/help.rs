@@ -18,6 +18,7 @@ impl App {
                     | Mode::Drives(..)
                     | Mode::DirHistory(..)
                     | Mode::Compare(_)
+                    | Mode::EntryMenu(_)
                     | Mode::MultiRename(_) => true,
                     Mode::Xfer(x) => (x.ask.is_some() || x.error.is_some()) && x.rename.is_none(),
                     _ => false,
@@ -164,7 +165,7 @@ mod tests {
         let mut app = App::new(p(), p());
         for (code, mods) in [
             (KeyCode::Char('f'), KeyModifiers::CONTROL),
-            (KeyCode::Char('b'), KeyModifiers::CONTROL),
+            (KeyCode::Char('d'), KeyModifiers::CONTROL),
             (KeyCode::Char('n'), KeyModifiers::CONTROL),
             (KeyCode::F(1), KeyModifiers::ALT),
         ] {
@@ -187,7 +188,7 @@ mod tests {
         key(&mut app, KeyCode::F(1));
         let line = fmt::HELP_MAIN
             .lines()
-            .position(|l| l.starts_with("Ctrl+B "))
+            .position(|l| l.starts_with("Ctrl+D "))
             .unwrap();
         app.help_click(line);
         assert!(app.help && matches!(app.mode, Mode::Bookmarks(_)));
@@ -251,7 +252,7 @@ mod tests {
         assert!(app.help_sel > first && app.help_action_at(app.help_sel).is_some());
         hk(&mut app, KeyCode::Up);
         assert_eq!(app.help_sel, first);
-        // filter to Ctrl+B bookmarks, Enter runs it
+        // filter to Ctrl+D bookmarks, Enter runs it
         for c in "bookmarks".chars() {
             hk(&mut app, KeyCode::Char(c));
         }

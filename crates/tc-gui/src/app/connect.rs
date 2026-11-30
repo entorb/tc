@@ -242,7 +242,11 @@ mod tests {
         with(&mut app, KeyCode::Char('t'), KeyModifiers::CONTROL); // tab on the same session
         settle(&mut app);
         assert!(Arc::strong_count(&mem) > 2);
-        with(&mut app, KeyCode::Null, KeyModifiers::SHIFT);
+        with(
+            &mut app,
+            KeyCode::Char('F'),
+            KeyModifiers::CONTROL | KeyModifiers::SHIFT,
+        );
         settle(&mut app);
         assert_eq!(Arc::strong_count(&mem), 1);
         assert_eq!(app.panels[1].path(), left.path());

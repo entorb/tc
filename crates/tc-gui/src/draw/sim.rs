@@ -58,7 +58,7 @@ fn tables_and_dialogs_draw() {
     run(&mut app, vec![press(Key::F1, Modifiers::NONE)]);
     let shown = run(&mut app, vec![]);
     assert!(
-        shown.contains("Highlights") && shown.contains("Ctrl+B"),
+        shown.contains("Highlights") && shown.contains("Ctrl+D"),
         "{shown}"
     );
     assert!(shown.contains("bookmarks"), "{shown}");
@@ -331,7 +331,7 @@ fn bookmark_edit_page_draws_rows() {
         &ctx,
         &mut app,
         &mut look,
-        vec![press(Key::B, Modifiers::CTRL)],
+        vec![press(Key::D, Modifiers::CTRL)],
     );
     frame(
         &ctx,
@@ -361,7 +361,7 @@ fn help_window_shows_rows() {
     frame(&ctx, &mut app, &mut look, vec![]);
     let shown = frame(&ctx, &mut app, &mut look, vec![]);
     assert!(
-        shown.contains("Ctrl+B") && shown.contains("Highlights"),
+        shown.contains("Ctrl+D") && shown.contains("Highlights"),
         "{shown}"
     );
     assert!(app.help_rows >= 13, "{}", app.help_rows);

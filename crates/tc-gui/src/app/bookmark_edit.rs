@@ -216,7 +216,7 @@ mod tests {
         let tmp = tempfile::tempdir().unwrap();
         let mut app = two_panels(tmp.path(), tmp.path());
         app.hotlist = vec![Bookmark::new("/a".into()), Bookmark::new("/b".into())];
-        with(&mut app, KeyCode::Char('b'), KeyModifiers::CONTROL);
+        with(&mut app, KeyCode::Char('d'), KeyModifiers::CONTROL);
         key(&mut app, KeyCode::F(4));
         // alias of a, then move a below b
         type_keys(&mut app, "A");
@@ -248,7 +248,7 @@ mod tests {
         let tmp = tempfile::tempdir().unwrap();
         let mut app = two_panels(tmp.path(), tmp.path());
         app.hotlist = vec![Bookmark::new("/a".into())];
-        with(&mut app, KeyCode::Char('b'), KeyModifiers::CONTROL);
+        with(&mut app, KeyCode::Char('d'), KeyModifiers::CONTROL);
         key(&mut app, KeyCode::F(4));
         key(&mut app, KeyCode::Tab);
         key(&mut app, KeyCode::Backspace);

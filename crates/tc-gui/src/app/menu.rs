@@ -102,9 +102,18 @@ pub const FOOTER: [(&str, KeyCode, KeyModifiers); 10] = [
     ("F10 Quit", KeyCode::F(10), KeyModifiers::NONE),
 ];
 
-/// Shift alternates of footer buttons (panels, Dir Size); shown while Shift is held.
-pub(super) const SHIFT_FOOTER: [(&str, KeyCode, KeyModifiers); 1] =
-    [("S-F4 Ext edit", KeyCode::F(4), KeyModifiers::SHIFT)];
+/// Shift alternates of footer buttons; shown while Shift is held. Panels have all, Dir Size
+/// only the first ([`NCDU_SHIFT`]).
+pub(super) const SHIFT_FOOTER: [(&str, KeyCode, KeyModifiers); 5] = [
+    ("S-F4 Ext edit", KeyCode::F(4), KeyModifiers::SHIFT),
+    ("S-F2 Compare", KeyCode::F(2), KeyModifiers::SHIFT),
+    ("S-F5 Copy here", KeyCode::F(5), KeyModifiers::SHIFT),
+    ("S-F6 Rename", KeyCode::F(6), KeyModifiers::SHIFT),
+    ("S-F8 Del perm", KeyCode::F(8), KeyModifiers::SHIFT),
+];
+
+/// Shift alternates in Dir Size: the external editor only.
+pub(super) const NCDU_SHIFT: usize = 1;
 
 pub(super) const C: KeyModifiers = KeyModifiers::CONTROL;
 
@@ -126,11 +135,13 @@ pub const MENUS: [(&str, &[MenuItem]); 5] = [
             ("Edit                F4", KeyCode::F(4), N),
             ("Edit external       Shift+F4", KeyCode::F(4), S),
             ("Copy                F5", KeyCode::F(5), N),
+            ("Copy here           Shift+F5", KeyCode::F(5), S),
             ("Move                F6", KeyCode::F(6), N),
             ("Rename              F2", KeyCode::F(2), N),
             ("Multi-rename        Ctrl+M", KeyCode::Char('m'), C),
             ("Make directory      F7", KeyCode::F(7), N),
             ("Delete              F8", KeyCode::F(8), N),
+            ("Delete permanently  Shift+F8", KeyCode::F(8), S),
             ("Pack                Alt+F5", KeyCode::F(5), A),
             ("Unpack              Alt+F6", KeyCode::F(6), A),
             (
@@ -138,8 +149,12 @@ pub const MENUS: [(&str, &[MenuItem]); 5] = [
                 KeyCode::F(6),
                 A.union(S),
             ),
+            (
+                "Symlink             Ctrl+Shift+F5",
+                KeyCode::F(5),
+                C.union(S),
+            ),
             // no shortcut: `Null` is never typed, only sent by these entries and F1 help
-            ("Symlink", KeyCode::Null, C),
             ("Hard link", KeyCode::Null, C.union(A)),
             ("Properties          Alt+Enter", KeyCode::Enter, A),
             ("Copy paths          Ctrl+Insert", KeyCode::Insert, C),
@@ -160,13 +175,16 @@ pub const MENUS: [(&str, &[MenuItem]); 5] = [
             ("History back        Alt+Left", KeyCode::Left, A),
             ("History forward     Alt+Right", KeyCode::Right, A),
             ("Directory history   Alt+Down", KeyCode::Down, A),
-            ("Bookmarks           Ctrl+B", KeyCode::Char('b'), C),
-            ("Add bookmark        Ctrl+D", KeyCode::Char('d'), C),
+            ("Bookmarks           Ctrl+D", KeyCode::Char('d'), C),
+            ("Branch view         Ctrl+B", KeyCode::Char('b'), C),
             ("Popular dirs        Ctrl+Z", KeyCode::Char('z'), C),
             ("Sync browsing       Ctrl+K", KeyCode::Char('k'), C),
             ("Connections         Ctrl+N", KeyCode::Char('n'), C),
-            // no shortcut: Shift+`Null` is never typed, only sent by this entry and F1 help
-            ("Disconnect all", KeyCode::Null, S),
+            (
+                "Disconnect all      Ctrl+Shift+F",
+                KeyCode::Char('F'),
+                C.union(S),
+            ),
         ],
     ),
     (
@@ -182,12 +200,14 @@ pub const MENUS: [(&str, &[MenuItem]); 5] = [
                 C.union(S),
             ),
             ("Same extension      Alt+.", KeyCode::Char('.'), A),
+            ("Unselect same ext   Alt+-", KeyCode::Char('-'), A),
             (
                 "Restore selection   Ctrl+Shift+R",
                 KeyCode::Char('R'),
                 C.union(S),
             ),
             ("Compare, select     Ctrl+Y", KeyCode::Char('y'), C),
+            ("Size marked dirs    Ctrl+L", KeyCode::Char('l'), C),
         ],
     ),
     (
@@ -199,9 +219,11 @@ pub const MENUS: [(&str, &[MenuItem]); 5] = [
             ("Find files          Ctrl+F", KeyCode::Char('f'), C),
             ("Sync Dirs           Ctrl+E", KeyCode::Char('e'), C),
             ("Go to found file    Ctrl+G", KeyCode::Char('g'), C),
-            ("Quick search        Ctrl+S", KeyCode::Char('s'), C),
             ("Filter              /", KeyCode::Char('/'), N),
+            ("Quick filter        Ctrl+S", KeyCode::Char('s'), C),
+            ("Clear filter        Ctrl+F10", KeyCode::F(10), C),
             ("Command line        :", KeyCode::Char(':'), N),
+            ("Command history     Alt+F8", KeyCode::F(8), A),
             ("Terminal here       Ctrl+O", KeyCode::Char('o'), C),
             // no shortcut: `Null` is never typed, only sent by these entries and F1 help
             ("Settings", KeyCode::Null, A),
@@ -215,6 +237,13 @@ pub const MENUS: [(&str, &[MenuItem]); 5] = [
             ("Other panel here    Alt+=", KeyCode::Char('='), A),
             ("New tab             Ctrl+T", KeyCode::Char('t'), C),
             ("Close tab           Ctrl+W", KeyCode::Char('w'), C),
+            (
+                "Close other tabs    Ctrl+Shift+W",
+                KeyCode::Char('W'),
+                C.union(S),
+            ),
+            ("Dir in new tab      Ctrl+Up", KeyCode::Up, C),
+            ("Dir in other panel  Ctrl+Shift+Up", KeyCode::Up, C.union(S)),
             (
                 "Reopen closed tab   Ctrl+Shift+T",
                 KeyCode::Char('T'),
@@ -370,12 +399,13 @@ impl App {
         item: (&'static str, KeyCode, KeyModifiers),
     ) -> (&'static str, KeyCode, KeyModifiers) {
         let keys = self.footer_keys();
-        let alts: &Footer =
-            if std::ptr::eq(keys, &FOOTER[..]) || std::ptr::eq(keys, &NCDU_FOOTER[..]) {
-                &SHIFT_FOOTER
-            } else {
-                &[]
-            };
+        let alts: &Footer = if std::ptr::eq(keys, &FOOTER[..]) {
+            &SHIFT_FOOTER
+        } else if std::ptr::eq(keys, &NCDU_FOOTER[..]) {
+            &SHIFT_FOOTER[..NCDU_SHIFT]
+        } else {
+            &[]
+        };
         alts.iter().find(|a| a.1 == item.1).copied().unwrap_or(item)
     }
 

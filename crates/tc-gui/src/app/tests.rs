@@ -1,5 +1,5 @@
 use super::menu::{
-    EDIT_FOOTER, FIND_FORM_FOOTER, FORM_FOOTER, FOUND_FOOTER, Footer, RENAME_FOOTER,
+    EDIT_FOOTER, FIND_FORM_FOOTER, FORM_FOOTER, FOUND_FOOTER, Footer, NCDU_SHIFT, RENAME_FOOTER,
     SETTINGS_FOOTER, SHIFT_FOOTER, SYNC_FOOTER, VIEW_FOOTER,
 };
 use super::*;
@@ -144,10 +144,14 @@ fn footer_keys_are_documented_in_their_help() {
         assert_eq!(footer.first().map(|f| f.1), Some(KeyCode::F(1)));
         assert_eq!(footer.last().map(|f| f.1), Some(KeyCode::F(10)));
         assert!(footer.iter().all(|f| !matches!(f.1, KeyCode::F(13..))));
-        let shift = [&SHIFT_FOOTER[..]].into_iter().filter(|_| {
-            std::ptr::eq(footer, &FOOTER[..]) || std::ptr::eq(footer, &NCDU_FOOTER[..])
-        });
-        for &(label, ..) in footer.iter().chain(shift.flatten()) {
+        let shift: &[_] = if std::ptr::eq(footer, &FOOTER[..]) {
+            &SHIFT_FOOTER
+        } else if std::ptr::eq(footer, &NCDU_FOOTER[..]) {
+            &SHIFT_FOOTER[..NCDU_SHIFT]
+        } else {
+            &[]
+        };
+        for &(label, ..) in footer.iter().chain(shift) {
             // F1 opens the help itself
             if label.starts_with("F1 ") {
                 continue;

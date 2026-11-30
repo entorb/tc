@@ -1,4 +1,4 @@
-use std::ffi::OsStr;
+use std::ffi::{OsStr, OsString};
 use std::path::{Path, PathBuf};
 
 use super::{CompareKind, Entry, EntryFilter, Panel, compare};
@@ -176,17 +176,30 @@ impl Panel {
 
     /// Select the visible files with the extension of the cursor file (case-insensitive; none = no extension).
     pub fn select_same_ext(&mut self) {
+        let names = self.same_ext();
+        self.selected.extend(names);
+        self.sel_sum.set(None);
+    }
+
+    /// Visible files with the cursor file's extension; none when the cursor is on a directory.
+    fn same_ext(&self) -> Vec<OsString> {
         let ext = |e: &Entry| {
             Path::new(&e.name)
                 .extension()
                 .map(OsStr::to_ascii_lowercase)
         };
         let Some(want) = self.current().filter(|e| !e.is_dir).map(ext) else {
-            return;
+            return Vec::new();
         };
         let names = self.entries.iter().filter(|e| !e.is_dir && ext(e) == want);
-        let names: Vec<_> = names.map(|e| e.name.clone()).collect();
-        self.selected.extend(names);
+        names.map(|e| e.name.clone()).collect()
+    }
+
+    /// Unselect the files with the extension of the cursor file (as [`Self::select_same_ext`]).
+    pub fn deselect_same_ext(&mut self) {
+        for name in self.same_ext() {
+            self.selected.remove(&name);
+        }
         self.sel_sum.set(None);
     }
 

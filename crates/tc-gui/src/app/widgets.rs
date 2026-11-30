@@ -409,6 +409,12 @@ impl ListRow for tc_core::panel::CompareKind {
     }
 }
 
+impl ListRow for super::MenuItem {
+    fn label(&self) -> Cow<'_, str> {
+        self.0.into()
+    }
+}
+
 impl ListRow for tc_remote::Pick {
     fn label(&self) -> Cow<'_, str> {
         self.label.as_str().into()

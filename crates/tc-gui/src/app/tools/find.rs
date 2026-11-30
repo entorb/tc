@@ -335,6 +335,8 @@ pub struct Found {
     pub(in crate::app) query: find::Query,
     pub(in crate::app) rx: Receiver<Hit>,
     pub(in crate::app) cancel: Arc<AtomicBool>,
+    /// Ctrl+B branch view: the files go to the panel once the search ends.
+    pub(in crate::app) branch: bool,
 }
 
 impl Found {
@@ -443,7 +445,44 @@ impl App {
             re,
             rx,
             cancel,
+            branch: false,
         });
+    }
+
+    /// Ctrl+F / Alt+F7: the find form, as last left (or the newest search of the history).
+    pub(in crate::app) fn find_open(&mut self) {
+        let len = self.finds.len();
+        let form = match self.last_find.take() {
+            Some(f) => FindForm { hist: len, ..f },
+            None => self.find_hist(len.saturating_sub(1)),
+        };
+        self.mode = Mode::FindForm(form);
+    }
+
+    /// Ctrl+B: every file below the panel's directory as a flat panel (Esc goes back).
+    pub(in crate::app) fn branch_view(&mut self) {
+        let panel = &self.panels[self.active];
+        if panel.remote().is_some() || panel.archive().is_some() || panel.is_virtual() {
+            self.mode = Mode::Message("Branch view lists local directories only.".into());
+            return;
+        }
+        self.spawn_find(find::Query::default());
+        if let Mode::Found(f) = &mut self.mode {
+            f.branch = true;
+        }
+    }
+
+    /// Branch view: once the search ended (or was cancelled), its files fill the panel.
+    pub(in crate::app) fn branch_tick(&mut self) {
+        if !matches!(&self.mode, Mode::Found(f) if f.branch && !f.running) {
+            return;
+        }
+        let Mode::Found(f) = std::mem::replace(&mut self.mode, Mode::Normal) else {
+            return;
+        };
+        let files = f.list.into_iter().filter(|h| !h.entry.is_dir);
+        let entries = files.map(|h| h.entry).collect();
+        self.panels[self.active].panelize(entries, HashMap::new());
     }
 
     /// Find files form: Enter / F10 searches, F2-F5 show a tab, Tab/Up/Down move, Space
@@ -747,6 +786,7 @@ mod tests {
             query: find::Query::default(),
             rx,
             cancel: Arc::default(),
+            branch: false,
         };
         f.set_sort(FoundSort::Size);
         let hit = |size| Hit {

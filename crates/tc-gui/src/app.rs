@@ -70,6 +70,8 @@ pub enum Op {
     Copy,
     Move,
     Delete,
+    /// Shift+F8: delete without the trash.
+    Wipe,
     /// Alt+F5: marked entries into a new archive.
     Pack,
     /// Alt+F6: archives into a directory.
@@ -81,7 +83,7 @@ impl Op {
         match self {
             Op::Copy => "Copy",
             Op::Move => "Move",
-            Op::Delete => "Delete",
+            Op::Delete | Op::Wipe => "Delete",
             Op::Pack => "Pack",
             Op::Unpack => "Unpack",
         }
@@ -107,6 +109,8 @@ pub enum Mode {
     Cmd(LineEdit),
     /// Bookmark list with the selected row.
     Bookmarks(usize),
+    /// Shift+F10: the right-click menu of the cursor entry, with the selected row.
+    EntryMenu(usize),
     /// Ctrl+Z popular directories with the selected row.
     Popular(usize),
     /// F9 menu bar: open group and selected entry.
@@ -274,6 +278,8 @@ pub struct App {
     cut_pending: bool,
     /// Size calculation in a worker thread: directory and its progress (`scanned` = result ready).
     pub dir_job: Option<(usize, PathBuf, Arc<ops::Progress>)>,
+    /// Ctrl+L: directories (side, path) still to size after `dir_job`, last first.
+    dir_queue: Vec<(usize, PathBuf)>,
     /// Viewer line numbers on (`l`).
     pub view_numbers: bool,
     /// Bookmarked directories and the file they are saved to (none: not persisted).
@@ -361,6 +367,7 @@ impl App {
             rename_undo: None,
             cut_pending: false,
             dir_job: None,
+            dir_queue: Vec::new(),
             view_numbers: false,
             hotlist: Vec::new(),
             list_filter: Filter::default(),
@@ -461,6 +468,7 @@ impl App {
             },
             Mode::Cmd(l) => self.cmd_key(l, key),
             Mode::Bookmarks(sel) => self.hotlist_key(key, sel),
+            Mode::EntryMenu(sel) => self.entry_menu_key(key.code, sel),
             Mode::Popular(sel) => self.popular_key(key, sel),
             Mode::Compare(sel) => self.compare_key(key.code, sel),
             Mode::Menu(group, sel) => self.menu_key(key.code, group, sel),
@@ -586,6 +594,9 @@ impl App {
                     panel.set_dir_size(name.to_owned(), bytes);
                 }
             }
+            if let Some((side, next)) = self.dir_queue.pop() {
+                self.calc_dir_size(side, next);
+            }
         }
     }
 
@@ -612,7 +623,6 @@ impl App {
         match key.code {
             KeyCode::F(4) if shift => self.new_file_prompt(),
             KeyCode::Null if ctrl => self.link_open(alt),
-            KeyCode::Null if shift => self.disconnect_all(),
             KeyCode::Null if alt => self.open_settings(),
             KeyCode::F(6) if shift => self.rename(),
             KeyCode::Enter if alt => self.props_open(),
@@ -693,17 +703,7 @@ impl App {
             KeyCode::Char('c') => self.clip_files(Op::Copy),
             KeyCode::Char('x') => self.clip_files(Op::Move),
             KeyCode::Char('v') => self.paste(),
-            KeyCode::Char('f') => {
-                let len = self.finds.len();
-                let form = match self.last_find.take() {
-                    Some(f) => FindForm { hist: len, ..f },
-                    None => self.find_hist(len.saturating_sub(1)),
-                };
-                self.mode = Mode::FindForm(form);
-            }
-            KeyCode::Char('d') => {
-                self.hotlist_add();
-            }
+            KeyCode::Char('f') => self.find_open(),
             KeyCode::Char('g') => {
                 let panel = &mut self.panels[self.active];
                 let file = (panel.current())
@@ -717,7 +717,6 @@ impl App {
             KeyCode::Char('o') => self.start_terminal(),
             KeyCode::Char('e') => self.sync_open(),
             KeyCode::Char('n') => self.open_list(Mode::Connections(0)),
-            KeyCode::Char('b') => self.open_list(Mode::Bookmarks(0)),
             KeyCode::Char('z') => self.popular_open(),
             KeyCode::Char('k') => self.toggle_browse_sync(),
             KeyCode::Char(' ') => self.spawn_ncdu(),
@@ -898,7 +897,8 @@ impl App {
                     .map(|e| panel.path().join(&e.name));
                 panel.toggle_select();
                 if let Some(dir) = dir {
-                    self.calc_dir_size(dir);
+                    self.dir_queue.clear();
+                    self.calc_dir_size(self.active, dir);
                 }
             }
             KeyCode::Char('/') => self.filter_open(),
@@ -970,14 +970,14 @@ impl App {
     }
 
     /// Space on a directory: sum its size in a worker thread (a newer request cancels the older one).
-    fn calc_dir_size(&mut self, dir: PathBuf) {
+    fn calc_dir_size(&mut self, side: usize, dir: PathBuf) {
         if let Some((_, _, old)) = self.dir_job.take() {
             old.cancel.store(true, Ordering::Relaxed);
         }
         let progress = Arc::new(ops::Progress::default());
         let (p, d) = (progress.clone(), dir.clone());
         thread::spawn(move || ops::scan(&[d], &p));
-        self.dir_job = Some((self.active, dir, progress));
+        self.dir_job = Some((side, dir, progress));
     }
 
     /// Show `path` of the active panel (local or same remote) in the other panel.
@@ -1327,7 +1327,8 @@ impl App {
             return self.conn_pick_tick();
         }
         if let Mode::Found(f) = &mut self.mode {
-            return f.pump();
+            f.pump();
+            return self.branch_tick();
         }
         if let Mode::Top(p) = &mut self.mode
             && let Some(e) = p.tick()

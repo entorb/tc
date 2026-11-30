@@ -54,13 +54,13 @@ impl App {
     }
 
     /// Show `p` as a new tab of `side`, after the visible one.
-    fn push_tab(&mut self, side: usize, p: Panel) {
+    pub(super) fn push_tab(&mut self, side: usize, p: Panel) {
         self.tabs[side].push_back(mem::replace(&mut self.panels[side], p));
         self.tab[side] += 1;
     }
 
     /// Keep a closed local tab's directory for Ctrl+Shift+T (last 10); remote, archive and found tabs are not kept.
-    fn remember_closed(&mut self, side: usize, p: &Panel) {
+    pub(super) fn remember_closed(&mut self, side: usize, p: &Panel) {
         if p.remote().is_none() && p.archive().is_none() && !p.is_virtual() {
             self.closed_tabs.push((side, p.path().to_owned()));
             let over = self.closed_tabs.len().saturating_sub(10);

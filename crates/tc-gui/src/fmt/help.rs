@@ -7,14 +7,14 @@ Type to filter this help, Up/Down select, Enter runs the key.
 
 == Highlights ==
 F9              menu with all features (when keys are eaten)
-Ctrl+B          bookmarks
+Ctrl+D          bookmarks (Insert adds this directory)
 Ctrl+Z          popular directories (most visited and recent)
 Ctrl+Space      DIR SIZE (like ncdu): biggest files and dirs
                 of the current tree, with % and bar
 Ctrl+N          connections: SFTP / FTP / FTPS servers,
                 Docker / Podman containers, Kubernetes pods
-Disconnect all  (F9 Go) panels and tabs on a server go back
-                to their local directory
+Ctrl+Shift+F    disconnect all: panels and tabs on a server go
+                back to their local directory
 Ctrl+P          PROCESSES (like btop / task manager), of the
                 SSH server on an SFTP panel
 
@@ -42,10 +42,15 @@ Ctrl+R          refresh (also the free space shown in the status line);
                 a file growing in place needs Ctrl+R)
 Alt+F1          drives for left panel
 Alt+F2          drives for right panel
-Ctrl+D          add this directory to the bookmarks
+Ctrl+B          branch view: every file below this directory
+                as one flat list (local panels; Esc goes back)
 Ctrl+U          swap panels
 Ctrl+T          new tab (also the ✚ button left of ★)
 Ctrl+W          close tab
+Ctrl+Shift+W    close the other tabs of this panel
+Ctrl+Up         cursor directory in a new tab
+Ctrl+Shift+Up   cursor directory in a new tab of the other
+                panel (also Ctrl+Shift+Down)
 Ctrl+Shift+T    reopen the last closed tab (local, last 10)
 Ctrl+Shift+O    move the tab to the other panel (not the last one)
 Ctrl+=/Ctrl+-   font size (saved)
@@ -58,6 +63,7 @@ Ctrl+Right      left panel: cursor directory into the right panel
 Ctrl+F3         sort by name (Ctrl+F4 ext, F5 date, F6 size;
                 again: reverse)
 Esc             clear filter, leave found list
+Ctrl+F10        clear filter (show all files)
 Ctrl+G          found list: go to the file's directory
 
 == Mouse ==
@@ -77,6 +83,7 @@ Click cmd line  type a command, like :
 ✖ / Click out   close a popup (Esc); a running copy,
                 scan or connect only by ✖
 Shift held      F-bar shows the Shift actions
+Shift+F10       the right-click menu by keyboard
 
 == Colors ==
 Dim entries     git-ignored (.gitignore, info/exclude, global
@@ -85,6 +92,8 @@ Dim entries     git-ignored (.gitignore, info/exclude, global
 == Selection ==
 Insert          select entry, cursor moves down
 Space           same; on a local directory also sizes it
+Ctrl+L          size the marked directories (else the cursor
+                one), one after the other; local panels
 Shift+Up/Down   mark / unmark the entry and move on
 Shift+PgUp/PgDn same for a page of entries
 Shift+Home/End  mark up to the first / last entry; again on a
@@ -92,11 +101,14 @@ Shift+Home/End  mark up to the first / last entry; again on a
 Ctrl+A          select all, directories too
 Ctrl+Shift+A    unselect all
 Alt+.           select files with the cursor file's extension
+Alt++           same (Alt+- unselects them)
+Alt+-           unselect files with the cursor file's extension
 Ctrl+Shift+R    restore the selection dropped by unselect all or
                 by leaving the directory (same directory only)
 +               select by mask
 -               deselect by mask
 *               invert selection
+Shift+F2        same as Ctrl+Y
 Ctrl+Y          compare with the other panel and select, per
                 panel, its own: newer + single (default),
                 newer, single (only here), different + single,
@@ -114,9 +126,13 @@ Up / Down       quick search: previous / next match
                 sizes hide directories). Tab / Up / Down move,
                 Space toggles a type, Enter applies, Esc cancels.
                 The filter ends on leaving the directory; Esc clears it
-Ctrl+F          find files
+Ctrl+S          filter popup, as / (also Ctrl+F12)
+Ctrl+F12        filter popup, as /
+Ctrl+F          find files (also Alt+F7)
+Alt+F7          find files
 Ctrl+E          synchronize directories (left / right panel)
 :               command line (Up/Down: earlier commands)
+Alt+F8          command line with the last command
 Ctrl+O          open a terminal in this directory (local panels only)
 
 == Files ==
@@ -127,6 +143,7 @@ Shift+F4        edit in external editor (asks the name,
                 opens Settings to set or pick (F2) one
 F5              copy (Windows without symlink rights: directory
                 links become junctions, file links copies)
+Shift+F5        copy the entry in this directory under a new name
 F6              move
 F2              rename; with several marked: multi-rename
 Shift+F6        rename
@@ -134,6 +151,7 @@ Ctrl+M          multi-rename: masks, counter, find / replace
 F7              make directory
 F8              delete: y / Enter trash, p permanent,
                 n / Esc cancel (remote panels: only p); also Delete
+Shift+F8        delete permanently (no trash): p / Enter
                 copy / move / delete over 1 s: progress of
                 bytes, files, dirs with rates per second, ETA;
                 Esc cancels
@@ -141,7 +159,7 @@ Ctrl+Insert     copy paths to clipboard (Alt+Shift+C)
 Ctrl+C          copy files
 Ctrl+X          cut files
 Ctrl+V          paste copied / cut files here
-Symlink         (F9 File) link to the cursor entry in the other
+Ctrl+Shift+F5   symlink to the cursor entry in the other
                 panel's directory; asks the target, then the link
                 path; never replaces; local panels only
 Hard link       (F9 File) same for a hard link; files only
@@ -703,7 +721,8 @@ pub fn help(mode: &Mode) -> (&'static str, &'static str) {
         | Mode::Connections(_)
         | Mode::Drives(..)
         | Mode::DirHistory(..)
-        | Mode::Compare(_) => ("Help: lists", HELP_LISTS),
+        | Mode::Compare(_)
+        | Mode::EntryMenu(_) => ("Help: lists", HELP_LISTS),
         Mode::Xfer(_) => ("Help: file exists, file failed", HELP_CONFLICT),
         _ => ("Help", HELP_MAIN),
     }

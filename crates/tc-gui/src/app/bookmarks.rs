@@ -46,9 +46,13 @@ impl App {
         }
     }
 
-    /// Bookmark and directory history lists go to the clicked row at once, not on double click.
+    /// Bookmark and directory history lists and the Shift+F10 menu go to the clicked row at once,
+    /// not on double click.
     pub fn list_click_opens(&self) -> bool {
-        matches!(self.mode, Mode::Bookmarks(_) | Mode::DirHistory(..))
+        matches!(
+            self.mode,
+            Mode::Bookmarks(_) | Mode::DirHistory(..) | Mode::EntryMenu(_)
+        )
     }
 
     /// Alt+Down: the active panel's visited directories, newest first.
@@ -166,7 +170,7 @@ mod tests {
         std::fs::create_dir(&b).unwrap();
         let mut app = two_panels(tmp.path(), tmp.path());
         app.hotlist = vec![hotlist::Bookmark::new(a), hotlist::Bookmark::new(b.clone())];
-        with(&mut app, KeyCode::Char('b'), KeyModifiers::CONTROL);
+        with(&mut app, KeyCode::Char('d'), KeyModifiers::CONTROL);
         key(&mut app, KeyCode::Char('/'));
         type_keys(&mut app, "TW");
         key(&mut app, KeyCode::Enter);
@@ -184,7 +188,7 @@ mod tests {
         let mut app = two_panels(&a, &b);
         let file = tmp.path().join("cfg").join("hotlist");
         app.hotlist_file = Some(file.clone());
-        with(&mut app, KeyCode::Char('b'), KeyModifiers::CONTROL);
+        with(&mut app, KeyCode::Char('d'), KeyModifiers::CONTROL);
         key(&mut app, KeyCode::Insert);
         key(&mut app, KeyCode::Insert); // no duplicate
         assert_eq!(app.hotlist.len(), 1);
@@ -218,25 +222,27 @@ mod tests {
         let ctrl =
             |app: &mut App, c| app.on_key(KeyEvent::new(KeyCode::Char(c), KeyModifiers::CONTROL));
         ctrl(&mut app, 'd');
-        ctrl(&mut app, 'd'); // no duplicate
+        key(&mut app, KeyCode::Insert);
+        key(&mut app, KeyCode::Insert); // no duplicate
+        key(&mut app, KeyCode::Esc);
         assert_eq!(
             hotlist::load_bookmarks(&file).unwrap(),
             [hotlist::Bookmark::new(app.panels[0].path().to_owned())]
         );
         key(&mut app, KeyCode::Tab);
-        ctrl(&mut app, 'b');
+        ctrl(&mut app, 'd');
         key(&mut app, KeyCode::Enter);
         assert_eq!(app.panels[1].path(), sub);
         app.on_key(KeyEvent::new(KeyCode::Left, KeyModifiers::ALT));
         assert_eq!(app.panels[1].path(), tmp.path());
         // vanished dir: error popup, panel unchanged
         std::fs::remove_dir(&sub).unwrap();
-        ctrl(&mut app, 'b');
+        ctrl(&mut app, 'd');
         key(&mut app, KeyCode::Enter);
         assert!(matches!(app.mode, Mode::Message(_)));
         assert_eq!(app.panels[1].path(), tmp.path());
         key(&mut app, KeyCode::Esc);
-        ctrl(&mut app, 'b');
+        ctrl(&mut app, 'd');
         key(&mut app, KeyCode::Backspace); // same as Delete
         assert!(app.hotlist.is_empty() && hotlist::load_bookmarks(&file).unwrap().is_empty());
     }
@@ -245,7 +251,7 @@ mod tests {
     fn bookmarks_buttons_add_delete_edit() {
         let tmp = tempfile::tempdir().unwrap();
         let mut app = two_panels(tmp.path(), tmp.path());
-        with(&mut app, KeyCode::Char('b'), KeyModifiers::CONTROL);
+        with(&mut app, KeyCode::Char('d'), KeyModifiers::CONTROL);
         let keys = |app: &App| match crate::fmt::dialog(app) {
             Some(crate::fmt::Dialog::List { title, buttons, .. }) => {
                 assert_eq!(title, "Bookmarks");

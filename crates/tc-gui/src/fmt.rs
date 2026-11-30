@@ -198,7 +198,7 @@ fn bookmarks_dialog(app: &App, sel: usize) -> Option<Dialog<'_>> {
     let mut d = list_dialog(
         ("Bookmarks", &app.hotlist, sel),
         &app.list_filter,
-        "(empty, Insert or Ctrl+D adds the current directory)",
+        "(empty, Insert adds the current directory)",
     )?;
     edit_buttons(
         &mut d,
@@ -291,6 +291,11 @@ pub fn dialog(app: &App) -> Option<Dialog<'_>> {
             ("Popular directories", &app.popular, *sel),
             &app.list_filter,
             "(empty, directories you visit are listed here)",
+        ),
+        Mode::EntryMenu(sel) => list_dialog(
+            ("Menu", &crate::app::ENTRY_MENU, *sel),
+            &Filter::default(),
+            "",
         ),
         Mode::Compare(sel) => list_dialog(
             ("Compare panels, select", &CompareKind::ALL, *sel),
