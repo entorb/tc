@@ -25,6 +25,7 @@ Before editing a crate, read its `AGENTS.md` (`crates/tc-core/AGENTS.md`, `crate
 
 Each of these shipped as a bug once.
 
+- HTTP calls (update check, Sentry, any new one): build the client with `tc_remote::update::agent()` (corporate proxy from `HTTPS_PROXY` or Windows Internet Options, OS cert store); never a bare `ureq::Agent` or another HTTP crate.
 - Config files: write through `hotlist::save` (atomic, 0600, follows symlinks); never `fs::write`.
 - Temp names: `.tc-tmp-*`; never remove a temp file tc did not create (remote overwrite spares foreign ones).
 - FTP has no exclusive create: refuse writes when the target listing fails instead of risking an overwrite.
@@ -32,6 +33,7 @@ Each of these shipped as a bug once.
 - Windows: `fs::rename` refuses to replace a read-only file (git objects); overwrite via `ops::rename_over`. File-op tests run on all three OSes in CI: no `#[cfg(unix)]` on a test unless the API is Unix-only.
 - `#[cfg(unix)]` on a `use` must match every use of the name: an unconditional call needs an unconditional import (`props.rs` `step_key` broke the Windows build), a unix-only use needs the gated one (else unused-import warning). Linux `cargo check` hides both; CI runs Windows.
 - Windows: pass shell commands raw to `cmd /C` (no Rust arg quoting).
+- Archive entry names: Windows splits on `\` too, Unix keeps it literal. Normalize per platform before splitting or checking names (`archive.rs` `sanitize`), or a `a\b` file lands inside `a`.
 - Read state (cursor name, selection) before replacing the data it points into (Dir Size rescan bug).
 - Opening a FIFO blocks forever, sockets fail: read local file content through `ops::open_regular`; copies skip specials (`ops/copy.rs` `is_special`).
 
@@ -92,6 +94,7 @@ Files and directories can be huge (multi-GB logs, 100k-entry dirs, slow mounts).
 - `scripts/run_checks.sh` runs every `scripts/chk_*.sh`: pre-commit (`prek`, may auto-fix: re-run), fmt, clippy `-D warnings`, tests, shear, `cargo deny`, cspell (add real words to `cspell-words.txt`).
 - Long compiler output: `| grep -E '^(error|warning)' | head`; fix the first error first.
 - Commits: code only; the user commits `*.md` (README, AGENTS) separately, so a feature commit leaves its doc edits uncommitted on purpose.
+- Advisory fix younger than the 7-day cooldown (`.cargo/config.toml`): `CARGO_RESOLVER_INCOMPATIBLE_PUBLISH_AGE=allow cargo update -p <crate> --precise <fixed>`; cargo has no per-crate exemption, the lockfile keeps the pin.
 
 Tests:
 

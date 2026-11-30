@@ -32,19 +32,21 @@ Adding features of
 ![Panels](screenshots/panel.png)
 
 - Norton Commander look, two panels with tabs
+- Total Commander keys (`F1` lists them all)
 - SSH, SFTP, FTP, Docker / Podman / Kubernetes containers via `CTRL+N`
 - `LEFT` / `RIGHT` go to the parent or into the directory under the cursor
 - Sort by name, extension, date, size
-- Filter by `/`
+- Filter by `/` or `CTRL+S`
 - Quick search by typing
 - Select by `SHIFT`, mouse, glob mask, or all `CTRL+A`
-- History `CTRL+D`, bookmarks `CTRL+B`, popular directories `CTRL+Z`
+- History `ALT+DOWN`, bookmarks `CTRL+D`, popular directories `CTRL+Z`
+- Branch view `CTRL+B`: all files below the directory as one flat list (local only)
 - Sync browsing `CTRL+K`: enter same sub dir in different panels
 - Compare panels `CTRL+Y`
 - Multiple panel tabs
 - Git-ignored entries shown dim (local only)
 - Copy `F5`, move `F6`, delete `F8` run in a worker with progress and ETA, supports SSH
-- Symlinks and hard links via in the `F9` menu
+- Symlinks `CTRL+SHIFT+F5`, hard links in the `F9` menu
 
 ### Dir Size (`ncdu`) `CTRL+SPACE`
 
@@ -92,7 +94,7 @@ Adding features of
 ### Archives
 
 - `.zip`, `.tar`, `.tar.gz`, `.tar.bz2`, `.tar.xz`, `.gz`, `.bz2`, `.xz` open as directories in panel
-- read-only
+- read-only in the panel; pack `ALT+F5` into any of these types (single-file types take one file), unpack `ALT+F6`, into a directory named after the archive `ALT+SHIFT+F6` (refuses when a top-level name exists in the target; links not extracted)
 
 ### Remote (SSH, SFTP, FTP, FTPS, containers) `CTRL+N`
 
@@ -109,6 +111,7 @@ Adding features of
 
 - Viewer `F3`: stream supports huge files: search, go to line, hex view (`h`), encodings
 - Editor `F4`: syntax colors for common languages, minor format on save
+- External editor `Shift+F4`: VS Code by default
 
 ### Inline help `F1`
 
@@ -118,6 +121,7 @@ Adding features of
 
 - Plain text in `$XDG_CONFIG_HOME/tc/` (`~/.config/tc/`, `%APPDATA%\tc\`)
 - `F9` → Tools → Delete config files removes them.
+- Crash reports: panics (message, stack trace, OS, tc version) go to Sentry via the update check proxy; no host name, IP or home path
 
 ### Planned Features
 
