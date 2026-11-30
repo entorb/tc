@@ -399,9 +399,9 @@ impl App {
         item: (&'static str, KeyCode, KeyModifiers),
     ) -> (&'static str, KeyCode, KeyModifiers) {
         let keys = self.footer_keys();
-        let alts: &Footer = if std::ptr::eq(keys, &FOOTER[..]) {
+        let alts: &Footer = if keys == &FOOTER[..] {
             &SHIFT_FOOTER
-        } else if std::ptr::eq(keys, &NCDU_FOOTER[..]) {
+        } else if keys == &NCDU_FOOTER[..] {
             &SHIFT_FOOTER[..NCDU_SHIFT]
         } else {
             &[]

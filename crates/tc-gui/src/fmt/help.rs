@@ -167,8 +167,9 @@ Alt+F5          pack marked entries (else the cursor one) into
                 a new archive, by default in the other panel;
                 type by extension: .zip .tar .tar.gz .tar.bz2
                 .tar.xz, one file also .gz .bz2 .xz; symlinks
-                stored as links, devices / FIFOs skipped; never
-                replaces a file; local panels only
+                stored as links, devices / FIFOs skipped; names
+                that are not UTF-8 refused; never replaces a file;
+                local panels only
 Alt+F6          unpack marked archives (else the cursor one) into
                 a directory, by default the other panel's; refuses
                 when a top-level name exists there; links skipped

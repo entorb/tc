@@ -121,7 +121,8 @@ pub fn pack(
         let name = src
             .file_name()
             .ok_or_else(|| err(format!("{}: no name", src.display())))?;
-        walk(src, name.to_string_lossy().into_owned(), &skip, &mut items)?;
+        let name = utf8_name(name, src)?;
+        walk(src, name.to_owned(), &skip, &mut items, cancel)?;
     }
     let out = BufWriter::new(tmp.as_file().try_clone().map_err(io_err(tmp.path()))?);
     let res = match format {
@@ -143,8 +144,23 @@ pub fn pack(
     Ok(())
 }
 
+/// Archive names are UTF-8: other names are refused before anything is written.
+fn utf8_name<'a>(name: &'a std::ffi::OsStr, path: &Path) -> Result<&'a str> {
+    name.to_str()
+        .ok_or_else(|| err(format!("{}: name is not UTF-8", path.display())))
+}
+
 /// `path` and, for a directory, everything below it (symlinks not followed).
-fn walk(path: &Path, name: String, skip: &Path, items: &mut Vec<Item>) -> Result<()> {
+fn walk(
+    path: &Path,
+    name: String,
+    skip: &Path,
+    items: &mut Vec<Item>,
+    cancel: &AtomicBool,
+) -> Result<()> {
+    if cancel.load(Ordering::Relaxed) {
+        return Err(Error::Cancelled);
+    }
     let meta = fs::symlink_metadata(path).map_err(io_err(path))?;
     if is_special(&meta) || fs::canonicalize(path).is_ok_and(|p| p == skip) {
         return Ok(());
@@ -162,8 +178,9 @@ fn walk(path: &Path, name: String, skip: &Path, items: &mut Vec<Item>) -> Result
             .map_err(io_err(path))?;
         children.sort_by_key(fs::DirEntry::file_name);
         for c in children {
-            let child = format!("{name}/{}", c.file_name().to_string_lossy());
-            walk(&c.path(), child, skip, items)?;
+            let raw = c.file_name();
+            let child = format!("{name}/{}", utf8_name(&raw, &c.path())?);
+            walk(&c.path(), child, skip, items, cancel)?;
         }
     }
     Ok(())
@@ -180,6 +197,33 @@ fn feed<'a>(
         progress,
         cancel,
     })
+}
+
+/// Yields exactly `left` bytes; a file that grew or shrank fails the read.
+struct Exact<R> {
+    r: R,
+    left: u64,
+}
+
+impl<R: Read> Read for Exact<R> {
+    fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+        if self.left == 0 {
+            let mut probe = [0u8; 1];
+            return match self.r.read(&mut probe)? {
+                0 => Ok(0),
+                _ => Err(io::Error::other("file grew while packing")),
+            };
+        }
+        let max = buf
+            .len()
+            .min(usize::try_from(self.left).unwrap_or(usize::MAX));
+        let n = self.r.read(&mut buf[..max])?;
+        if n == 0 {
+            return Err(io::Error::other("file shrank while packing"));
+        }
+        self.left -= n as u64;
+        Ok(n)
+    }
 }
 
 /// Zip stores local time without a zone.
@@ -249,7 +293,12 @@ fn write_tar<W: Write>(
             h.set_size(0);
             b.append_data(&mut h, &it.name, io::empty())
         } else {
-            b.append_data(&mut h, &it.name, feed(&it.path, progress, cancel)?)
+            // the header size is from the scan: a file that changed since must fail, not corrupt the tar
+            let data = Exact {
+                r: feed(&it.path, progress, cancel)?,
+                left: it.meta.len(),
+            };
+            b.append_data(&mut h, &it.name, data)
         };
         res.map_err(io_err(&it.path))?;
     }
@@ -344,6 +393,35 @@ mod tests {
     }
 
     #[test]
+    fn unpack_several_top_level_entries_in_one_pass() {
+        let tmp = tempfile::tempdir().unwrap();
+        let d = tree(tmp.path());
+        let one = tmp.path().join("one.txt");
+        fs::write(&one, "single").unwrap();
+        #[cfg(unix)]
+        std::os::unix::fs::symlink("top.txt", d.join("link")).unwrap();
+        let (p, c) = no();
+        for ext in ["zip", "tar.xz"] {
+            let target = tmp.path().join(format!("m.{ext}"));
+            pack(&[d.clone(), one.clone()], &target, &p, &c).unwrap();
+            let out = tmp.path().join(format!("out-{ext}"));
+            Archive::open(&target, &p, &c)
+                .unwrap()
+                .unpack(&out, &p, &c)
+                .unwrap();
+            assert_eq!(fs::read(out.join("one.txt")).unwrap(), b"single", "{ext}");
+            assert_eq!(
+                fs::read(out.join("d/e/deep.txt")).unwrap(),
+                b"deep",
+                "{ext}"
+            );
+            assert!(out.join("d/empty").is_dir(), "{ext}");
+            // links are listed, never written
+            assert!(fs::symlink_metadata(out.join("d/link")).is_err(), "{ext}");
+        }
+    }
+
+    #[test]
     fn never_replaces_and_leaves_no_temp_on_failure() {
         let tmp = tempfile::tempdir().unwrap();
         let d = tree(tmp.path());
@@ -379,6 +457,41 @@ mod tests {
         pack(std::slice::from_ref(&d), &target, &p, &c).unwrap();
         let a = Archive::open(&target, &p, &c).unwrap();
         assert!(a.items.iter().all(|i| !i.path.contains(".tc-tmp-")));
+    }
+
+    #[test]
+    fn exact_reader_fails_when_length_differs() {
+        let mut short = Exact {
+            r: &b"ab"[..],
+            left: 3,
+        };
+        assert!(io::copy(&mut short, &mut io::sink()).is_err());
+        let mut long = Exact {
+            r: &b"abcd"[..],
+            left: 3,
+        };
+        assert!(io::copy(&mut long, &mut io::sink()).is_err());
+        let mut ok = Exact {
+            r: &b"abc"[..],
+            left: 3,
+        };
+        assert_eq!(io::copy(&mut ok, &mut io::sink()).unwrap(), 3);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn non_utf8_names_are_refused_before_publishing() {
+        use std::os::unix::ffi::OsStrExt;
+        let tmp = tempfile::tempdir().unwrap();
+        let d = tree(tmp.path());
+        // APFS refuses such names: nothing to test there
+        if fs::write(d.join(std::ffi::OsStr::from_bytes(b"bad\xff.txt")), "x").is_err() {
+            return;
+        }
+        let target = tmp.path().join("bad.tar");
+        let (p, c) = no();
+        assert!(pack(std::slice::from_ref(&d), &target, &p, &c).is_err());
+        assert!(!target.exists());
     }
 
     #[cfg(unix)]

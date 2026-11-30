@@ -257,6 +257,16 @@ mod tests {
             names,
             [t.join("a/b/y.txt"), t.join("a/x.txt"), t.join("c/w")]
         );
+        // Ctrl+R while the branch search runs searches again and still fills the panel
+        key(&mut app, KeyCode::Esc);
+        settle(&mut app);
+        with(&mut app, KeyCode::Char('b'), C);
+        with(&mut app, KeyCode::Char('r'), C);
+        assert!(matches!(&app.mode, Mode::Found(f) if f.branch));
+        while matches!(app.mode, Mode::Found(_)) {
+            app.tick();
+        }
+        assert_eq!(app.panels[0].entries().len(), 3);
         key(&mut app, KeyCode::Esc);
         settle(&mut app);
         assert!(!app.panels[0].is_virtual());

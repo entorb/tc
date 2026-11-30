@@ -236,9 +236,11 @@ pub(super) fn delete_question(names: &[Cow<str>], count: usize, size: Option<u64
     format!("Delete {count} items{size}: {}{more}?", names.join(", "))
 }
 
+const RECURSIVE_NOTE: &str = "\nDirectories are deleted recursively.";
+
 pub(super) fn delete_text(mut question: String, recursive: bool, remote: bool) -> String {
     if recursive {
-        question.push_str("\nDirectories are deleted recursively.");
+        question.push_str(RECURSIVE_NOTE);
     }
     if remote {
         return question + "\n\nNo trash on remote panels.\n[p] Delete permanently   [Esc] Cancel";
@@ -334,8 +336,8 @@ impl App {
         }
     }
 
-    /// "Delete a, b, c…?" from the entries in memory, no I/O.
-    pub(super) fn delete_question(&self) -> String {
+    /// "Delete a, b, c…?" and whether directories are in it, from the entries in memory, no I/O.
+    fn delete_parts(&self) -> (String, bool) {
         let entries = self.panels[self.active].target_entries();
         let names: Vec<_> = entries
             .iter()
@@ -345,6 +347,11 @@ impl App {
         let question = delete_question(&names, entries.len(), None);
         // a symlink is removed as a link, not recursed into
         let recursive = entries.iter().any(|e| e.is_dir && !e.is_symlink);
+        (question, recursive)
+    }
+
+    pub(super) fn delete_question(&self) -> String {
+        let (question, recursive) = self.delete_parts();
         delete_text(
             question,
             recursive,
@@ -354,9 +361,9 @@ impl App {
 
     /// Shift+F8: the delete question without the trash.
     fn wipe_question(&self) -> String {
-        let text = self.delete_question();
-        let question = text.split("\n\n").next().unwrap_or_default();
-        format!("{question}\n\n[p/Enter] Delete permanently   [Esc] Cancel")
+        let (question, recursive) = self.delete_parts();
+        let note = if recursive { RECURSIVE_NOTE } else { "" };
+        format!("{question}{note}\n\n[p/Enter] Delete permanently   [Esc] Cancel")
     }
 
     pub(super) fn delete(&mut self, targets: &[PathBuf], to_trash: bool) {

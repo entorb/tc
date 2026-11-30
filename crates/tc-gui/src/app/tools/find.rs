@@ -544,7 +544,12 @@ impl App {
             KeyCode::Esc | KeyCode::F(10) | KeyCode::Char('q') => return,
             KeyCode::Char('r') if ctrl => {
                 f.cancel.store(true, Ordering::Relaxed);
-                return self.spawn_find(f.query);
+                let branch = f.branch;
+                self.spawn_find(f.query);
+                if let Mode::Found(n) = &mut self.mode {
+                    n.branch = branch;
+                }
+                return;
             }
             KeyCode::F(n @ 3..=6) if ctrl => {
                 f.set_sort(

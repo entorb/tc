@@ -19,6 +19,7 @@ Core logic shared by all front ends and backends. Root rules in [../../AGENTS.md
 
 - Overwrite through a temp file + rename; on failure remove the temp, leave source and target intact (pattern: `ops.rs` tests `skip_and_overwrite`, `move_overwrite_*`).
 - Moves across devices fall back to copy + delete only after the copy succeeded.
+- Archive entries: the header size comes from the scan; a file that changed since must fail the write, never produce a corrupt archive (tar `append_data` does not check the length).
 
 ## Tests
 

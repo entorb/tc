@@ -108,9 +108,24 @@ impl<R: Read> Read for Counting<'_, R> {
     }
 }
 
+/// Where `path` lands when `inner` is extracted to `dest`; `None` when it is outside `inner`.
+fn target_in(path: &str, inner: &str, dest: &Path) -> Option<PathBuf> {
+    if path == inner {
+        Some(dest.to_owned())
+    } else {
+        Some(dest.join(path.strip_prefix(inner)?.strip_prefix('/')?))
+    }
+}
+
 /// `None` for names that are empty, absolute or climb out with `..`.
 fn sanitize(raw: &[u8]) -> Option<String> {
     let s = String::from_utf8_lossy(raw);
+    // on Windows `\` separates too: `a\b` must not stay one name inside `a`'s directory
+    let s = if cfg!(windows) {
+        s.replace('\\', "/")
+    } else {
+        s.into_owned()
+    };
     if s.starts_with('/') || s.contains('\0') {
         return None;
     }
@@ -344,31 +359,46 @@ impl Archive {
         progress: &AtomicU64,
         cancel: &AtomicBool,
     ) -> Result<()> {
+        self.extract_tree(
+            &[(inner.to_owned(), dest.to_owned())],
+            limit,
+            progress,
+            cancel,
+        )
+    }
+
+    /// Write every `(inner, dest)` pair in one pass over the archive. Each `inner` must be in
+    /// the archive, checked before anything is written.
+    fn extract_tree(
+        &self,
+        roots: &[(String, PathBuf)],
+        limit: u64,
+        progress: &AtomicU64,
+        cancel: &AtomicBool,
+    ) -> Result<()> {
         let mut files: HashMap<usize, (PathBuf, &Item)> = HashMap::new();
-        let mut any = false;
+        let mut dirs = Vec::new();
+        let mut found = vec![false; roots.len()];
         for it in &self.items {
-            let target = if it.path == inner {
-                dest.to_owned()
-            } else if let Some(r) = it
-                .path
-                .strip_prefix(inner)
-                .and_then(|r| r.strip_prefix('/'))
-            {
-                dest.join(r)
-            } else {
-                continue;
-            };
-            any = true;
+            let hit = roots
+                .iter()
+                .enumerate()
+                .find_map(|(n, (inner, dest))| Some((n, target_in(&it.path, inner, dest)?)));
+            let Some((n, target)) = hit else { continue };
+            found[n] = true;
             if it.is_dir {
-                fs::create_dir_all(&target).map_err(io_err(&target))?;
+                dirs.push(target);
             } else if !it.link {
                 files.insert(it.index, (target, it));
-            } else if it.path == inner {
+            } else if it.path == roots[n].0 {
                 return Err(err("links are not extracted"));
             }
         }
-        if !any {
-            return Err(err(format!("{inner}: not in archive")));
+        if let Some(n) = found.iter().position(|f| !f) {
+            return Err(err(format!("{}: not in archive", roots[n].0)));
+        }
+        for d in &dirs {
+            fs::create_dir_all(d).map_err(io_err(d))?;
         }
         let put = |r: &mut dyn Read, (target, it): &(PathBuf, &Item)| {
             write_file(r, target, it.modified, limit, progress, cancel)
@@ -456,11 +486,12 @@ impl Archive {
         }
         fs::create_dir_all(dest).map_err(io_err(dest))?;
         // links are listed but never written
-        for e in top.iter().filter(|e| !e.is_symlink) {
-            let inner = e.name.to_string_lossy();
-            self.extract(&inner, &dest.join(&e.name), u64::MAX, progress, cancel)?;
-        }
-        Ok(())
+        let roots: Vec<_> = top
+            .iter()
+            .filter(|e| !e.is_symlink)
+            .map(|e| (e.name.to_string_lossy().into_owned(), dest.join(&e.name)))
+            .collect();
+        self.extract_tree(&roots, u64::MAX, progress, cancel)
     }
 }
 
@@ -631,6 +662,11 @@ mod tests {
     #[test]
     fn sanitize_rules() {
         assert_eq!(sanitize(b"./a//b/").as_deref(), Some("a/b"));
+        let back = sanitize(br"a\b");
+        assert_eq!(
+            back.as_deref(),
+            Some(if cfg!(windows) { "a/b" } else { r"a\b" })
+        );
         for bad in [&b"../x"[..], b"a/../x", b"/etc/x", b"", b"./", b"a\0b"] {
             assert_eq!(sanitize(bad), None);
         }

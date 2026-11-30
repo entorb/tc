@@ -144,9 +144,9 @@ fn footer_keys_are_documented_in_their_help() {
         assert_eq!(footer.first().map(|f| f.1), Some(KeyCode::F(1)));
         assert_eq!(footer.last().map(|f| f.1), Some(KeyCode::F(10)));
         assert!(footer.iter().all(|f| !matches!(f.1, KeyCode::F(13..))));
-        let shift: &[_] = if std::ptr::eq(footer, &FOOTER[..]) {
+        let shift: &[_] = if footer == &FOOTER[..] {
             &SHIFT_FOOTER
-        } else if std::ptr::eq(footer, &NCDU_FOOTER[..]) {
+        } else if footer == &NCDU_FOOTER[..] {
             &SHIFT_FOOTER[..NCDU_SHIFT]
         } else {
             &[]
