@@ -480,7 +480,11 @@ impl App {
             Mode::Sync(s) => self.sync_key(key, s),
             Mode::Ncdu(st) => self.ncdu_mode_key(st, key),
             Mode::Top(mut p) => {
-                if p.key(key, self.page) {
+                let open = p.key(key, self.page);
+                if p.copied.is_some() {
+                    self.copied = p.copied.take();
+                }
+                if open {
                     self.mode = Mode::Top(p);
                 }
             }

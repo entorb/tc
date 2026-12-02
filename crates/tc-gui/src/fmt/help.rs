@@ -571,6 +571,9 @@ s               update interval in seconds (default 2):
                 Enter sets, Esc keeps
 i               info popup of the selected process
                 i / Esc / F10 or a click outside closes
+Ctrl+C          copy the command line (Command column) of
+                the selected process, also in the info
+                popup (Ctrl+Insert)
 F8 / k          kill: t / Enter SIGTERM, k SIGKILL, n / Esc cancel
 Esc / q / F10   close";
 pub const HELP_VIEW: &str = "\

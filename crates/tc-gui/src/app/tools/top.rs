@@ -15,6 +15,12 @@ const F_MEM: &str = "Min MEM (MB)";
 const F_CPU: &str = "Min CPU (%)";
 const F_RUN: &str = "Min runtime (min)";
 
+/// Ctrl+C or Ctrl+Insert.
+fn is_copy(key: KeyEvent) -> bool {
+    key.modifiers.contains(KeyModifiers::CONTROL)
+        && matches!(key.code, KeyCode::Char('c') | KeyCode::Insert)
+}
+
 /// Filter popup rows (`/`), empty = no limit.
 fn filter_rows() -> Vec<FormRow> {
     let text = |label| FormRow::Text(label, LineEdit::default());
@@ -74,6 +80,8 @@ pub struct Top {
     pub(in crate::app) kill: Option<thread::JoinHandle<tc_core::Result<()>>>,
     /// Result of the last kill, shown in the footer until the next key.
     pub status: String,
+    /// Command line to put on the system clipboard (Ctrl+C), taken by the app.
+    pub copied: Option<String>,
 }
 
 impl Top {
@@ -94,6 +102,7 @@ impl Top {
             confirm: None,
             kill: None,
             status: String::new(),
+            copied: None,
         }
     }
 
@@ -163,6 +172,10 @@ impl Top {
             self.refresh();
             return true;
         }
+        if is_copy(key) {
+            self.copy();
+            return true;
+        }
         if self.info.is_some() {
             // info popup: i / Esc / F10 close it, other keys wait
             if matches!(key.code, KeyCode::Char('i') | KeyCode::Esc | KeyCode::F(10)) {
@@ -213,6 +226,19 @@ impl Top {
         }
         self.refresh();
         true
+    }
+
+    /// Ctrl+C: command line (name when unknown) of the info popup's or cursor process.
+    fn copy(&mut self) {
+        let p = match self.info {
+            Some(pid) => self.snap.procs.iter().find(|p| p.pid == pid),
+            None => self.current(),
+        };
+        if let Some(p) = p {
+            let text = if p.cmd.is_empty() { &p.name } else { &p.cmd };
+            self.copied = Some(text.clone());
+            self.status = "command copied".into();
+        }
     }
 
     /// Filter popup: Tab / Up / Down move between fields, Enter applies, Esc cancels.
@@ -392,6 +418,11 @@ mod tests {
         assert_eq!(info.rows[0], ("PID", pid.to_string()));
         key(&mut app, KeyCode::Down);
         assert_eq!(top(&app).info, Some(pid));
+        with(&mut app, KeyCode::Char('c'), KeyModifiers::CONTROL);
+        let p = top(&app).snap.procs.iter().find(|p| p.pid == pid).unwrap();
+        let want = if p.cmd.is_empty() { &p.name } else { &p.cmd };
+        assert_eq!(app.copied.as_ref(), Some(want));
+        assert_eq!(top(&app).sort, ProcSort::Cpu);
         key(&mut app, KeyCode::F(10));
         assert_eq!(top(&app).info, None);
         assert!(matches!(app.mode, Mode::Top(_)));
