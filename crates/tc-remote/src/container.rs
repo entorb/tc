@@ -421,6 +421,21 @@ mod tests {
         let script = "#!/bin/sh\nshift\n[ \"$1\" = -i ] && shift\nshift\nexec \"$@\"\n";
         std::fs::write(&fake, script).unwrap();
         std::fs::set_permissions(&fake, std::fs::Permissions::from_mode(0o755)).unwrap();
+        // ETXTBSY: a parallel test's fork may still hold our write fd until its exec; wait it out
+        for _ in 0..100 {
+            match std::process::Command::new(&fake)
+                .args(["exec", "c", "true"])
+                .status()
+            {
+                Err(e) if e.raw_os_error() == Some(26) => {
+                    std::thread::sleep(std::time::Duration::from_millis(10));
+                }
+                r => {
+                    assert!(r.unwrap().success());
+                    break;
+                }
+            }
+        }
         let root = tmp.path().join("root");
         std::fs::create_dir(&root).unwrap();
         let c = Container {
