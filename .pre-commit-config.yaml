@@ -49,7 +49,7 @@ repos:
       - id: gitleaks
 
   - repo: https://github.com/rvben/rumdl-pre-commit
-    rev: v0.3.2
+    rev: v0.3.6
     hooks:
       - id: rumdl
         # "--fix"
@@ -68,7 +68,7 @@ repos:
       - id: shellcheck
 
   - repo: https://github.com/owenlamont/ryl-pre-commit
-    rev: v0.29.0
+    rev: v0.30.0
     hooks:
       - id: ryl-check
         args:
@@ -82,6 +82,6 @@ repos:
       - id: ryl-format
 
   - repo: https://github.com/zizmorcore/zizmor-pre-commit
-    rev: v1.32.0
+    rev: v1.33.1
     hooks:
       - id: zizmor
