@@ -1,14 +1,15 @@
 //! Process monitor: periodic snapshots of the local or an SSH server's processes, and kill.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::io::Read;
 use std::sync::Arc;
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender};
 use std::thread;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use sysinfo::{
-    Pid, ProcessRefreshKind, ProcessesToUpdate, Signal, System, ThreadKind, UpdateKind, Users,
+    DiskRefreshKind, Disks, Networks, Pid, ProcessRefreshKind, ProcessesToUpdate, Signal, System,
+    ThreadKind, UpdateKind, Users,
 };
 
 use crate::search;
@@ -20,9 +21,10 @@ pub const INTERVAL: Duration = Duration::from_secs(2);
 /// Cap of one remote sample's output (bounded memory against a misbehaving server).
 const MAX_OUT: u64 = 16 << 20;
 /// Linux `/proc` summary (each part optional), then `ps`; missing tools stay silent.
-const SCRIPT: &str = "head -1 /proc/stat 2>/dev/null; cat /proc/loadavg /proc/uptime 2>/dev/null; \
+const SCRIPT: &str = "grep '^cpu' /proc/stat 2>/dev/null; cat /proc/loadavg /proc/uptime 2>/dev/null; \
 grep -E '^(MemTotal|MemAvailable|SwapTotal|SwapFree):' /proc/meminfo 2>/dev/null; \
 nproc 2>/dev/null; echo ---; cat /proc/[0-9]*/stat 2>/dev/null; echo ---; \
+cat /proc/net/dev 2>/dev/null; echo ---; cat /sys/block/*/stat 2>/dev/null; echo ---; \
 ps -eo pid=,user=,pcpu=,rss=,etime=,args= 2>/dev/null";
 
 /// One process; strings are display-only, `pid` is the identity.
@@ -52,26 +54,75 @@ pub struct Snapshot {
     pub swap_total: u64,
     pub load: Option<[f64; 3]>,
     pub uptime: Option<u64>,
+    /// Usage of each core in percent; empty = unknown.
+    pub per_core: Vec<f32>,
+    /// Network received / sent bytes per second (loopback excluded).
+    pub net: Option<[u64; 2]>,
+    /// Disk read / written bytes per second.
+    pub disk: Option<[u64; 2]>,
     pub procs: Vec<Proc>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ProcSort {
+    Pid,
+    User,
     Cpu,
     Mem,
     Run,
+    Name,
+    Cmd,
 }
 
-/// Sort `procs` by `key`, largest first; pid ascending on ties.
-pub fn sort(procs: &mut [Proc], key: ProcSort) {
+impl ProcSort {
+    /// Columns in table order.
+    pub const ALL: [Self; 7] = [
+        Self::Pid,
+        Self::User,
+        Self::Cpu,
+        Self::Mem,
+        Self::Run,
+        Self::Name,
+        Self::Cmd,
+    ];
+
+    /// Natural direction: CPU, memory and runtime largest first, the rest ascending.
+    pub fn desc_first(self) -> bool {
+        matches!(self, Self::Cpu | Self::Mem | Self::Run)
+    }
+}
+
+/// Sort `procs` by `key`, ascending or `desc`; text ignores case; pid ascending on ties.
+pub fn sort(procs: &mut [Proc], key: ProcSort, desc: bool) {
     procs.sort_by(|a, b| {
         let o = match key {
-            ProcSort::Cpu => b.cpu.total_cmp(&a.cpu),
-            ProcSort::Mem => b.mem.cmp(&a.mem),
-            ProcSort::Run => b.run.cmp(&a.run),
+            ProcSort::Pid => a.pid.cmp(&b.pid),
+            ProcSort::User => fold(&a.user).cmp(fold(&b.user)),
+            ProcSort::Cpu => a.cpu.total_cmp(&b.cpu),
+            ProcSort::Mem => a.mem.cmp(&b.mem),
+            ProcSort::Run => a.run.cmp(&b.run),
+            ProcSort::Name => fold(&a.name).cmp(fold(&b.name)),
+            ProcSort::Cmd => fold(&a.cmd).cmp(fold(&b.cmd)),
         };
+        let o = if desc { o.reverse() } else { o };
         o.then(a.pid.cmp(&b.pid))
     });
+}
+
+/// Memory summed per process name, largest first (name A-Z on ties).
+pub fn mem_by_name<'a>(procs: impl Iterator<Item = &'a Proc>) -> Vec<(String, u64)> {
+    let mut sums = std::collections::HashMap::<&str, u64>::new();
+    for p in procs {
+        *sums.entry(p.name.as_str()).or_default() += p.mem;
+    }
+    let mut v: Vec<(String, u64)> = sums.into_iter().map(|(n, m)| (n.to_owned(), m)).collect();
+    v.sort_by(|a, b| b.1.cmp(&a.1).then_with(|| a.0.cmp(&b.0)));
+    v
+}
+
+/// Lowercase chars of `s`, for case-insensitive compares without allocating.
+fn fold(s: &str) -> impl Iterator<Item = char> + '_ {
+    s.chars().flat_map(char::to_lowercase)
 }
 
 /// Process list filter: text (lowercase; `*` = glob over each whole field) and minimums, 0 = none.
@@ -117,6 +168,127 @@ fn text_matches(p: &Proc, filter: &str) -> bool {
             .any(|f| search::glob(&pat, &f.chars().collect::<Vec<_>>()))
     } else {
         fields.iter().any(|f| f.contains(filter))
+    }
+}
+
+/// Chart values of one or more averaged snapshots; `None` = unknown.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct Point {
+    /// Percent of all cores.
+    pub cpu: Option<f32>,
+    /// Used memory, percent of the total.
+    pub mem: Option<f32>,
+    /// Bytes per second: received / sent, read / written.
+    pub net: Option<[f32; 2]>,
+    pub disk: Option<[f32; 2]>,
+    /// Percent per core.
+    pub cores: Vec<f32>,
+}
+
+impl Point {
+    fn of(s: &Snapshot) -> Self {
+        let pct = |used: u64, total: u64| (total > 0).then(|| used as f32 * 100.0 / total as f32);
+        Point {
+            cpu: s.cpu,
+            mem: pct(s.mem_used, s.mem_total),
+            net: s.net.map(|r| r.map(|v| v as f32)),
+            disk: s.disk.map(|r| r.map(|v| v as f32)),
+            cores: s.per_core.clone(),
+        }
+    }
+
+    /// Weighted mean, `w` of `self` and `1 - w` of `o`; a value known in only one keeps it.
+    fn mix(&self, o: &Point, w: f32) -> Point {
+        let f = |a: Option<f32>, b: Option<f32>| match (a, b) {
+            (Some(a), Some(b)) => Some(a * w + b * (1.0 - w)),
+            _ => a.or(b),
+        };
+        let pair = |a: Option<[f32; 2]>, b: Option<[f32; 2]>| match (a, b) {
+            (Some([a0, a1]), Some([b0, b1])) => {
+                Some([a0 * w + b0 * (1.0 - w), a1 * w + b1 * (1.0 - w)])
+            }
+            _ => a.or(b),
+        };
+        Point {
+            cpu: f(self.cpu, o.cpu),
+            mem: f(self.mem, o.mem),
+            net: pair(self.net, o.net),
+            disk: pair(self.disk, o.disk),
+            // core count changed (other server): the newer list wins
+            cores: if self.cores.len() == o.cores.len() {
+                (self.cores.iter().zip(&o.cores))
+                    .map(|(a, b)| a * w + b * (1.0 - w))
+                    .collect()
+            } else {
+                o.cores.clone()
+            },
+        }
+    }
+}
+
+/// Points kept by [`History`]; at this count pairs merge into one.
+pub const HISTORY_CAP: usize = 512;
+
+/// Chart history since the monitor opened. Memory stays bounded: at [`HISTORY_CAP`] points
+/// neighbors are averaged in pairs and each later point averages twice as many snapshots.
+#[derive(Debug, Clone, PartialEq)]
+pub struct History {
+    pts: Vec<Point>,
+    /// Snapshots per point.
+    step: usize,
+    /// Mean of the snapshots of the next point and their count.
+    pending: Option<(Point, usize)>,
+}
+
+impl Default for History {
+    fn default() -> Self {
+        History {
+            pts: Vec::new(),
+            step: 1,
+            pending: None,
+        }
+    }
+}
+
+impl History {
+    pub fn push(&mut self, s: &Snapshot) {
+        let p = Point::of(s);
+        let (q, n) = match self.pending.take() {
+            Some((q, n)) => (q.mix(&p, n as f32 / (n + 1) as f32), n + 1),
+            None => (p, 1),
+        };
+        if n < self.step {
+            self.pending = Some((q, n));
+            return;
+        }
+        self.pts.push(q);
+        if self.pts.len() >= HISTORY_CAP {
+            self.pts = self
+                .pts
+                .chunks(2)
+                .map(|c| c[0].mix(&c[c.len() - 1], 0.5))
+                .collect();
+            self.step *= 2;
+        }
+    }
+
+    /// Oldest first, the newest partly averaged point included.
+    pub fn points(&self) -> impl Iterator<Item = &Point> {
+        self.pts.iter().chain(self.pending.as_ref().map(|(p, _)| p))
+    }
+
+    /// Number of [`points`](Self::points).
+    pub fn len(&self) -> usize {
+        self.pts.len() + usize::from(self.pending.is_some())
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.len() == 0
+    }
+
+    /// Snapshots averaged into one point.
+    pub fn step(&self) -> usize {
+        self.step
     }
 }
 
@@ -170,15 +342,88 @@ fn local_loop(tx: &Sender<Result<Snapshot>>, ctl: &Receiver<Duration>, mut every
     // CPU usage is the difference between two refreshes
     sys.refresh_cpu_usage();
     sys.refresh_processes_specifics(ProcessesToUpdate::All, true, kind);
+    let mut io = LocalIo::new();
     thread::sleep(sysinfo::MINIMUM_CPU_UPDATE_INTERVAL);
     loop {
         sys.refresh_cpu_usage();
         sys.refresh_memory();
         sys.refresh_processes_specifics(ProcessesToUpdate::All, true, kind);
-        if tx.send(Ok(local_snapshot(&sys, &users))).is_err() || !wait(ctl, &mut every) {
+        let mut snap = local_snapshot(&sys, &users);
+        (snap.net, snap.disk) = io.rates();
+        if tx.send(Ok(snap)).is_err() || !wait(ctl, &mut every) {
             return;
         }
     }
+}
+
+/// Network and disk counters of this computer; `None` where the OS gives none.
+struct LocalIo {
+    nets: Option<Networks>,
+    disks: Option<Disks>,
+    at: Instant,
+}
+
+impl LocalIo {
+    fn new() -> Self {
+        LocalIo {
+            nets: Networks::new_with_refreshed_list().ok(),
+            // io only: no statvfs on slow mounts
+            disks: Disks::new_with_refreshed_list_specifics(
+                DiskRefreshKind::nothing().with_io_usage(),
+            )
+            .ok(),
+            at: Instant::now(),
+        }
+    }
+
+    /// Network rx / tx and disk read / write bytes per second since the last call.
+    fn rates(&mut self) -> (Option<[u64; 2]>, Option<[u64; 2]>) {
+        let secs = self.at.elapsed().as_secs_f64();
+        self.at = Instant::now();
+        let per_sec = |[a, b]: [u64; 2]| [a, b].map(|v| (v as f64 / secs.max(1e-3)) as u64);
+        let net = self.nets.as_mut().map(|n| {
+            n.refresh(true);
+            n.iter()
+                .filter(|(name, _)| !is_loopback(&name.to_string_lossy()))
+                .fold([0u64; 2], |[r, t], (_, d)| {
+                    [
+                        r.saturating_add(d.received()),
+                        t.saturating_add(d.transmitted()),
+                    ]
+                })
+        });
+        let disk = self.disks.as_mut().map(|d| {
+            d.refresh_specifics(true, DiskRefreshKind::nothing().with_io_usage());
+            // a device mounted twice (bind mounts) counts once; sysinfo has no device id, so
+            // same name and lifetime counters stand for it (distinct disks differ in counters)
+            let mut seen = HashSet::new();
+            d.iter()
+                .filter(|d| {
+                    let u = d.usage();
+                    seen.insert((
+                        d.name().to_owned(),
+                        u.total_read_bytes,
+                        u.total_written_bytes,
+                    ))
+                })
+                .fold([0u64; 2], |[r, w], d| {
+                    let u = d.usage();
+                    [
+                        r.saturating_add(u.read_bytes),
+                        w.saturating_add(u.written_bytes),
+                    ]
+                })
+        });
+        (net.map(per_sec), disk.map(per_sec))
+    }
+}
+
+/// Loopback interface: `lo`, `lo0`.., Windows "Loopback Pseudo-Interface 1"; not `local0`.
+fn is_loopback(name: &str) -> bool {
+    let n = name.to_lowercase();
+    n.starts_with("loopback")
+        || n.strip_prefix("lo")
+            .is_some_and(|r| r.chars().all(|c| c.is_ascii_digit()))
 }
 
 fn local_snapshot(sys: &System, users: &Users) -> Snapshot {
@@ -217,6 +462,9 @@ fn local_snapshot(sys: &System, users: &Users) -> Snapshot {
             .ok()
             .map(|l| [l.one, l.five, l.fifteen]),
         uptime: System::uptime().ok(),
+        per_core: sys.cpus().iter().map(sysinfo::Cpu::usage).collect(),
+        net: None,
+        disk: None,
         procs,
     }
 }
@@ -273,13 +521,64 @@ fn cpu_stat(line: &str) -> Option<(u64, u64)> {
     Some((total.saturating_sub(idle), total))
 }
 
-/// CPU counters of the previous remote sample, for averages over the interval.
+/// Counters of the previous remote sample, for averages and rates over the interval.
 #[derive(Debug, Default)]
 struct Prev {
     /// Busy and total jiffies of all cores.
     stat: Option<(u64, u64)>,
+    /// Busy and total jiffies of each core.
+    cores: Vec<(u64, u64)>,
     /// Used jiffies (user + system) per pid.
     procs: HashMap<u32, u64>,
+    /// Seconds since boot, the clock of the rates.
+    up: Option<f64>,
+    /// Network received / sent bytes.
+    net: Option<[u64; 2]>,
+    /// Disk read / written bytes.
+    disk: Option<[u64; 2]>,
+}
+
+/// Percent busy between two `(busy, total)` jiffy counters.
+fn busy(a: (u64, u64), b: (u64, u64)) -> Option<f32> {
+    (b.1 > a.1).then(|| b.0.saturating_sub(a.0) as f32 * 100.0 / (b.1 - a.1) as f32)
+}
+
+/// Bytes per second between two counter pairs `secs` apart; `None` after a counter reset.
+fn rates(a: Option<[u64; 2]>, b: Option<[u64; 2]>, secs: f64) -> Option<[u64; 2]> {
+    let ([a0, a1], [b0, b1]) = (a?, b?);
+    let r = |x: u64, y: u64| y.checked_sub(x).map(|d| (d as f64 / secs) as u64);
+    Some([r(a0, b0)?, r(a1, b1)?])
+}
+
+/// Sum of the pairs, `None` when there is none or it overflows (server garbage).
+fn sum_pairs(it: impl Iterator<Item = [u64; 2]>) -> Option<[u64; 2]> {
+    let mut sum: Option<[u64; 2]> = None;
+    for [a, b] in it {
+        let [s0, s1] = sum.unwrap_or([0, 0]);
+        sum = Some([s0.checked_add(a)?, s1.checked_add(b)?]);
+    }
+    sum
+}
+
+/// Received and sent bytes of all interfaces but `lo` in `/proc/net/dev`.
+fn parse_net(text: &str) -> Option<[u64; 2]> {
+    sum_pairs(text.lines().filter_map(|l| {
+        let (name, rest) = l.split_once(':')?;
+        if name.trim() == "lo" {
+            return None;
+        }
+        let f: Vec<&str> = rest.split_whitespace().collect();
+        Some([f.first()?.parse().ok()?, f.get(8)?.parse().ok()?])
+    }))
+}
+
+/// Read and written bytes of `/sys/block/*/stat` lines (sectors are 512 bytes).
+fn parse_disk(text: &str) -> Option<[u64; 2]> {
+    sum_pairs(text.lines().filter_map(|l| {
+        let f: Vec<&str> = l.split_whitespace().collect();
+        let sectors = |i: usize| f.get(i)?.parse::<u64>().ok()?.checked_mul(512);
+        Some([sectors(2)?, sectors(6)?])
+    }))
 }
 
 /// Pid and used jiffies (utime + stime) of a `/proc/<pid>/stat` line.
@@ -294,36 +593,45 @@ fn proc_stat(line: &str) -> Option<(u32, u64)> {
 /// Parse the output of [`SCRIPT`]; CPU % of the system and of each process is the average since
 /// `prev`, which is updated. Without `/proc` (or on the first sample) processes keep `ps` CPU %.
 fn parse_remote(out: &str, prev: &mut Prev) -> Snapshot {
-    let mut parts = out.splitn(3, "---\n");
-    let (head, stats, list) = (
-        parts.next().unwrap_or_default(),
-        parts.next().unwrap_or_default(),
-        parts.next().unwrap_or_default(),
-    );
-    let (mut s, stat) = parse_head(head);
-    let used: HashMap<u32, u64> = stats.lines().filter_map(proc_stat).collect();
+    let mut parts = out.splitn(5, "---\n");
+    let mut part = || parts.next().unwrap_or_default();
+    let (head, stats, net, disk, list) = (part(), part(), part(), part(), part());
+    let (mut s, mut next) = parse_head(head);
+    next.procs = stats.lines().filter_map(proc_stat).collect();
+    next.net = parse_net(net);
+    next.disk = parse_disk(disk);
     s.procs = list.lines().filter_map(parse_ps).collect();
-    if let (Some((b0, t0)), Some((b1, t1))) = (prev.stat, stat)
+    if let (Some((b0, t0)), Some((b1, t1))) = (prev.stat, next.stat)
         && t1 > t0
     {
-        let span = (t1 - t0) as f32;
-        s.cpu = Some(b1.saturating_sub(b0) as f32 * 100.0 / span);
+        s.cpu = busy((b0, t0), (b1, t1));
         // per core, like ps and top
-        let per_core = 100.0 * s.cores.max(1) as f32 / span;
+        let per_core = 100.0 * s.cores.max(1) as f32 / (t1 - t0) as f32;
         for p in &mut s.procs {
-            if let (Some(u0), Some(u1)) = (prev.procs.get(&p.pid), used.get(&p.pid)) {
+            if let (Some(u0), Some(u1)) = (prev.procs.get(&p.pid), next.procs.get(&p.pid)) {
                 p.cpu = u1.saturating_sub(*u0) as f32 * per_core;
             }
         }
     }
-    *prev = Prev { stat, procs: used };
+    if prev.cores.len() == next.cores.len() {
+        s.per_core = (prev.cores.iter().zip(&next.cores))
+            .map(|(&a, &b)| busy(a, b).unwrap_or(0.0))
+            .collect();
+    }
+    if let (Some(u0), Some(u1)) = (prev.up, next.up)
+        && u1 > u0
+    {
+        s.net = rates(prev.net, next.net, u1 - u0);
+        s.disk = rates(prev.disk, next.disk, u1 - u0);
+    }
+    *prev = next;
     s
 }
 
-/// Summary part of [`SCRIPT`] and the `/proc/stat` CPU counters.
-fn parse_head(head: &str) -> (Snapshot, Option<(u64, u64)>) {
+/// Summary part of [`SCRIPT`]; the counters (CPU, uptime) go into a fresh [`Prev`].
+fn parse_head(head: &str) -> (Snapshot, Prev) {
     let mut s = Snapshot::default();
-    let mut stat = None;
+    let mut prev = Prev::default();
     let (mut avail, mut swap_free) = (0, 0);
     for line in head.lines() {
         let f: Vec<&str> = line.split_whitespace().collect();
@@ -332,7 +640,8 @@ fn parse_head(head: &str) -> (Snapshot, Option<(u64, u64)>) {
             v.saturating_mul(1024)
         };
         match f.as_slice() {
-            ["cpu", ..] => stat = cpu_stat(line),
+            ["cpu", ..] => prev.stat = cpu_stat(line),
+            [c, ..] if c.starts_with("cpu") => prev.cores.extend(cpu_stat(line)),
             ["MemTotal:", ..] => s.mem_total = kib(),
             ["MemAvailable:", ..] => avail = kib(),
             ["SwapTotal:", ..] => s.swap_total = kib(),
@@ -345,14 +654,17 @@ fn parse_head(head: &str) -> (Snapshot, Option<(u64, u64)>) {
                     .zip(c.parse().ok())
                     .map(|((a, b), c)| [a, b, c]);
             }
-            [up, _] => s.uptime = up.parse::<f64>().ok().map(|u| u as u64),
+            [up, _] => {
+                prev.up = up.parse::<f64>().ok().filter(|u| u.is_finite());
+                s.uptime = prev.up.map(|u| u as u64);
+            }
             [n] => s.cores = n.parse().unwrap_or(0),
             _ => {}
         }
     }
     s.mem_used = s.mem_total.saturating_sub(avail);
     s.swap_used = s.swap_total.saturating_sub(swap_free);
-    (s, stat)
+    (s, prev)
 }
 
 /// One `ps -eo pid=,user=,pcpu=,rss=,args=` line.
@@ -440,7 +752,10 @@ fn kill_local(pid: u32, name: &str, force: bool) -> Result<()> {
 
 #[cfg(test)]
 mod tests {
-    use super::{INTERVAL, Prev, ProcSort, Snapshot, kill, parse_ps, parse_remote, sample, sort};
+    use super::{
+        HISTORY_CAP, History, INTERVAL, Prev, ProcSort, Snapshot, kill, parse_ps, parse_remote,
+        sample, sort,
+    };
     use std::time::{Duration, Instant};
 
     fn p(pid: u32, name: &str, cpu: f32, mem: u64) -> super::Proc {
@@ -467,20 +782,45 @@ mod tests {
     fn sorts_largest_first() {
         let mut v = vec![p(3, "b", 1.0, 10), p(1, "C", 5.0, 30), p(2, "a", 3.0, 20)];
         let pids = |v: &[super::Proc]| v.iter().map(|p| p.pid).collect::<Vec<_>>();
-        sort(&mut v, ProcSort::Cpu);
+        sort(&mut v, ProcSort::Cpu, true);
         assert_eq!(pids(&v), [1, 2, 3]);
-        sort(&mut v, ProcSort::Mem);
+        sort(&mut v, ProcSort::Mem, true);
         assert_eq!(pids(&v), [1, 2, 3]);
         let mut v = vec![p(3, "b", 1.0, 10), p(2, "a", 1.0, 20)];
-        sort(&mut v, ProcSort::Mem);
+        sort(&mut v, ProcSort::Mem, true);
         assert_eq!(pids(&v), [2, 3]);
-        sort(&mut v, ProcSort::Cpu);
+        sort(&mut v, ProcSort::Cpu, true);
         assert_eq!(pids(&v), [2, 3]);
         let mut v = vec![p(3, "b", 1.0, 10), p(2, "a", 1.0, 20)];
         v[0].run = 90;
         v[1].run = 30;
-        sort(&mut v, ProcSort::Run);
+        sort(&mut v, ProcSort::Run, true);
         assert_eq!(pids(&v), [3, 2]);
+        // text: A-Z ignoring case
+        let mut v = vec![p(3, "b", 1.0, 10), p(1, "C", 5.0, 30), p(2, "a", 3.0, 20)];
+        sort(&mut v, ProcSort::Name, false);
+        assert_eq!(pids(&v), [2, 3, 1]);
+        sort(&mut v, ProcSort::Cmd, false);
+        assert_eq!(pids(&v), [2, 3, 1]);
+        sort(&mut v, ProcSort::Name, true);
+        assert_eq!(pids(&v), [1, 3, 2]);
+        sort(&mut v, ProcSort::Cpu, false);
+        assert_eq!(pids(&v), [3, 2, 1]);
+        sort(&mut v, ProcSort::Pid, true);
+        assert_eq!(pids(&v), [3, 2, 1]);
+    }
+
+    #[test]
+    fn mem_summed_per_name() {
+        let v = [
+            p(1, "b", 0.0, 10),
+            p(2, "a", 0.0, 5),
+            p(3, "b", 0.0, 7),
+            p(4, "c", 0.0, 17),
+        ];
+        let g = super::mem_by_name(v.iter());
+        let want = [("b", 17), ("c", 17), ("a", 5)].map(|(n, m)| (n.to_owned(), m));
+        assert_eq!(g, want);
     }
 
     #[test]
@@ -520,6 +860,15 @@ mod tests {
     }
 
     #[test]
+    fn loopback_names() {
+        use super::is_loopback;
+        assert!(
+            is_loopback("lo") && is_loopback("lo0") && is_loopback("Loopback Pseudo-Interface 1")
+        );
+        assert!(!is_loopback("local0") && !is_loopback("eth0") && !is_loopback("long"));
+    }
+
+    #[test]
     fn parses_etime() {
         use super::parse_etime;
         assert_eq!(parse_etime("05:07"), Some(307));
@@ -531,14 +880,22 @@ mod tests {
 
     #[test]
     fn parses_linux_server() {
-        let first = "cpu  100 0 100 800 0 0 0 0\n0.50 0.25 0.10 2/300 999\n1000.5 3000.1\n\
+        let first = "cpu  100 0 100 800 0 0 0 0\ncpu0 50 0 50 400\ncpu1 50 0 50 400\n\
+0.50 0.25 0.10 2/300 999\n1000.5 3000.1\n\
 MemTotal: 1000 kB\nMemAvailable: 400 kB\nSwapTotal: 100 kB\nSwapFree: 100 kB\n4\n---\n\
 77 (my prog) S 1 77 77 0 -1 4194304 100 0 0 0 30 10 0 0 20 0 1 0\n---\n\
+Inter-|   Receive |  Transmit\n face |bytes packets|bytes\n\
+    lo: 9999 1 0 0 0 0 0 0 9999 1 0 0 0 0 0 0\n\
+  eth0: 1000 10 0 0 0 0 0 0 2000 20 0 0 0 0 0 0\n---\n\
+ 10 0 100 0 5 0 200 0 0 0 0\n---\n\
     1 root      0.0  1200 00:01 /sbin/init splash\n  77 alice    12.5   800 02:05 /usr/bin/my prog -v\n";
         let mut prev = Prev::default();
         let s = parse_remote(first, &mut prev);
         assert_eq!(s.cpu, None);
+        assert_eq!((s.net, s.disk, s.per_core.len()), (None, None, 0));
         assert_eq!(prev.stat, Some((200, 1000)));
+        assert_eq!(prev.net, Some([1000, 2000]));
+        assert_eq!(prev.disk, Some([100 * 512, 200 * 512]));
         assert_eq!(prev.procs.get(&77), Some(&40));
         assert_eq!(s.load, Some([0.5, 0.25, 0.1]));
         assert_eq!(s.uptime, Some(1000));
@@ -555,9 +912,22 @@ MemTotal: 1000 kB\nMemAvailable: 400 kB\nSwapTotal: 100 kB\nSwapFree: 100 kB\n4\
         // 100 of 200 more jiffies busy; pid 77 used 20 of 200 / 4 cores per core
         let next = first
             .replace("cpu  100 0 100 800", "cpu  200 0 100 900")
-            .replace(" 30 10 ", " 45 15 ");
+            .replace(" 30 10 ", " 45 15 ")
+            .replace("cpu0 50 0 50 400", "cpu0 150 0 50 400")
+            .replace("1000.5 3000.1", "1002.5 3000.1")
+            .replace("eth0: 1000", "eth0: 5000")
+            .replace("10 0 100 0 5 0 200 ", "10 0 104 0 5 0 200 ");
         let s = parse_remote(&next, &mut prev);
         assert_eq!(s.cpu, Some(50.0));
+        assert_eq!(s.per_core, [100.0, 0.0]);
+        // 4000 bytes received and 4 sectors read in 2 s
+        assert_eq!(s.net, Some([2000, 0]));
+        assert_eq!(s.disk, Some([1024, 0]));
+        // a counter going back (reset) gives no rate
+        let reset = next
+            .replace("eth0: 5000", "eth0: 1")
+            .replace("1002.5", "1004.5");
+        assert_eq!(parse_remote(&reset, &mut prev).net, None);
         assert_eq!((s.procs[0].cpu, s.procs[1].cpu), (0.0, 40.0));
     }
 
@@ -565,7 +935,7 @@ MemTotal: 1000 kB\nMemAvailable: 400 kB\nSwapTotal: 100 kB\nSwapFree: 100 kB\n4\
     fn parses_server_without_proc() {
         let mut prev = Prev::default();
         let s = parse_remote(
-            "---\n---\n  5 bob 1.0 10 00:07 [kthread]\nbad line\n",
+            "---\n---\n---\n---\n  5 bob 1.0 10 00:07 [kthread]\nbad line\n",
             &mut prev,
         );
         assert_eq!(prev.stat, None);
@@ -587,12 +957,17 @@ MemTotal: 1000 kB\nMemAvailable: 400 kB\nSwapTotal: 100 kB\nSwapFree: 100 kB\n4\
         let max = u64::MAX;
         let head = format!("cpu {max} {max} 0 0\nMemTotal: {max} kB\n");
         let out = format!(
-            "{head}---\n1 (x) S {}\n---\n1 a 0 {max} 1-00:00\n",
+            "{head}---\n1 (x) S {}\n---\nx: {max} 0 0 0 0 0 0 0 {max}\ny: 1 0 0 0 0 0 0 0 1\n---\n0 0 {max} 0 0 0 0\n---\n1 a 0 {max} 1-00:00\n",
             "0 ".repeat(20)
         );
         let s = parse_remote(&out, &mut Prev::default());
         assert_eq!(s.mem_total, u64::MAX);
         assert!(s.procs.is_empty());
+        assert_eq!(
+            super::parse_net(&format!("x: {max} 0 0 0 0 0 0 0 1\ny: 1 0 0 0 0 0 0 0 1\n")),
+            None
+        );
+        assert_eq!(super::parse_disk(&format!("0 0 {max} 0 0 0 0\n")), None);
         assert_eq!(super::cpu_stat(&format!("cpu {max} 1 0 0")), None);
         assert_eq!(super::parse_etime(&format!("{max}-00:00")), None);
     }
@@ -603,12 +978,42 @@ MemTotal: 1000 kB\nMemAvailable: 400 kB\nSwapTotal: 100 kB\nSwapFree: 100 kB\n4\
         let snap = s.rx.recv().unwrap().unwrap();
         assert!(snap.procs.iter().any(|p| p.pid == std::process::id()));
         assert!(snap.mem_total > 0 && snap.cores > 0);
+        assert_eq!(snap.per_core.len(), snap.cores);
         // a new interval wakes the worker at once
         let t = Instant::now();
         s.set_interval(Duration::from_millis(50));
         s.rx.recv().unwrap().unwrap();
         s.rx.recv().unwrap().unwrap();
         assert!(t.elapsed() < INTERVAL);
+    }
+
+    #[test]
+    fn history_merges_pairs_and_keeps_order() {
+        let snap = |cpu: f32| Snapshot {
+            cpu: Some(cpu),
+            per_core: vec![cpu],
+            ..Snapshot::default()
+        };
+        let mut h = History::default();
+        for i in 0..HISTORY_CAP {
+            h.push(&snap(i as f32));
+        }
+        assert_eq!((h.len(), h.step()), (HISTORY_CAP / 2, 2));
+        let cpus: Vec<f32> = h.points().filter_map(|p| p.cpu).collect();
+        assert_eq!(&cpus[..2], [0.5, 2.5]);
+        assert!(cpus.is_sorted());
+        // two more snapshots make one point: their mean
+        h.push(&snap(1000.0));
+        assert_eq!(h.len(), HISTORY_CAP / 2 + 1);
+        h.push(&snap(2000.0));
+        assert_eq!(h.len(), HISTORY_CAP / 2 + 1);
+        let last = h.points().last().unwrap();
+        assert_eq!((last.cpu, last.mem), (Some(1500.0), None));
+        assert_eq!(last.cores, [1500.0]);
+        // another core count (other server): no panic, the newer list wins
+        h.push(&Snapshot::default());
+        h.push(&snap(1.0));
+        assert_eq!(h.points().last().unwrap().cores, [1.0]);
     }
 
     #[cfg(unix)]

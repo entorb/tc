@@ -1,7 +1,7 @@
 use super::dialogs::apply;
 use super::tools::panel_head;
 use super::tools::sync_options;
-use super::widgets::{cell, click_table, left, line_edit, page_rows, right};
+use super::widgets::{cell, click_table, left, line_chart, line_edit, page_rows, right};
 use super::{ACCENT, MARK, MUTED, SYNC_DIFF, SYNC_LEFT, SYNC_RIGHT, TEXT};
 use eframe::egui::{
     self, Align2, Color32, CornerRadius, FontId, Pos2, ProgressBar, Rect, RichText, Sense, Shape,
@@ -14,12 +14,13 @@ use tc_core::edit::human;
 use tc_core::ncdu::treemap::Tile;
 use tc_core::sync::Status;
 use tc_core::top::ProcSort;
+use tc_gui::app::Top;
 use tc_gui::app::{App, Mode, Ncdu};
 use tc_gui::fmt::{
     self, NcduCols, found_cols, found_title, ncdu_cols, ncdu_footer, ncdu_title, sync_comment,
     sync_footer, sync_title,
 };
-use tc_gui::fmt::{top_footer, top_header, top_prompt, top_title};
+use tc_gui::fmt::{top_charts, top_core_charts, top_footer, top_header, top_prompt, top_title};
 use tc_gui::{KeyCode, KeyEvent, KeyModifiers};
 pub(super) fn draw_found(ui: &mut Ui, app: &mut App) {
     let Mode::Found(f) = &mut app.mode else {
@@ -309,16 +310,18 @@ pub(super) fn draw_top(ui: &mut Ui, app: &mut App) {
     };
     panel_head(ui, "Processes", Some(top_title(p)));
     ui.label(RichText::new(top_header(p)).color(TEXT));
+    let chart_key = top_chart_strip(ui, p);
     let (row_h, h) = page_rows(ui);
     let start = p.sel / h * h;
     let shown = p.rows.len().saturating_sub(start).min(h);
     let cols = [
-        ("PID", None),
-        ("User", None),
+        ("PID", Some(('p', ProcSort::Pid))),
+        ("User", Some(('u', ProcSort::User))),
         ("CPU %", Some(('c', ProcSort::Cpu))),
         ("Memory", Some(('m', ProcSort::Mem))),
         ("Min", Some(('r', ProcSort::Run))),
-        ("Command", None),
+        ("Name", Some(('n', ProcSort::Name))),
+        ("Command", Some(('o', ProcSort::Cmd))),
     ];
     let c = &p.crit;
     // a column shows 🔍 while its filter field is set
@@ -330,35 +333,70 @@ pub(super) fn draw_top(ui: &mut Ui, app: &mut App) {
         c.min_mem > 0,
         c.min_run > 0,
         !c.text.is_empty(),
+        !c.text.is_empty(),
     ];
     let titles: Vec<String> = (cols.iter().zip(filtered))
         .map(|((title, key), f)| {
             let icon = if f { " 🔍" } else { "" };
             let arrow = match key {
-                Some((_, s)) if *s == p.sort => " ⏷",
+                Some((_, s)) if *s == p.sort && p.desc => " ⏷",
+                Some((_, s)) if *s == p.sort => " ⏶",
                 _ => "",
             };
             format!("{title}{icon}{arrow}")
         })
         .collect();
-    let widths = [
-        Column::exact(70.0),
-        Column::exact(110.0),
-        Column::exact(70.0),
-        Column::exact(90.0),
-        Column::exact(70.0),
+    let fixed = |w| Column::initial(w).at_least(30.0).clip(true).resizable(true);
+    let mut widths = [
+        fixed(70.0),
+        fixed(110.0),
+        fixed(70.0),
+        fixed(90.0),
+        fixed(70.0),
+        fixed(140.0),
         Column::remainder().clip(true),
     ];
     let procs = &p.snap.procs;
     let rows = &p.rows;
-    let (clicked, head) = click_table(
-        ui,
-        &widths,
-        &titles,
-        &[0, 2, 3, 4],
-        (row_h, start, shown, p.sel),
-        |row, i| proc_cells(row, &procs[rows[i]]),
-    );
+    // the memory groups take the Command column's place
+    let n = if p.mem_groups.is_some() { 6 } else { 7 };
+    if n == 6 {
+        widths[5] = Column::remainder().clip(true);
+    }
+    let (avail_w, avail_h) = (ui.available_width(), ui.available_height());
+    let (clicked, head) = ui
+        .horizontal_top(|ui| {
+            let table_w = if n == 6 { avail_w * 0.6 } else { avail_w };
+            let down = egui::Layout::top_down(egui::Align::Min);
+            // own id: resized widths must not mix with another screen's table state
+            let r = ui.allocate_ui_with_layout(vec2(table_w, avail_h), down, |ui| {
+                ui.push_id(("top_table", n), |ui| {
+                    click_table(
+                        ui,
+                        &widths[..n],
+                        &titles[..n],
+                        &[0, 2, 3, 4],
+                        (row_h, start, shown, p.sel),
+                        |row, i| proc_cells(row, &procs[rows[i]], n),
+                    )
+                })
+                .inner
+            });
+            if let Some(g) = &p.mem_groups {
+                ui.separator();
+                ui.allocate_ui_with_layout(ui.available_size(), down, |ui| {
+                    ui.label(
+                        RichText::new("Memory per process name")
+                            .strong()
+                            .color(TEXT),
+                    );
+                    // the heading takes one row
+                    mem_groups_table(ui, g, row_h, h.saturating_sub(1).max(1));
+                });
+            }
+            r.inner
+        })
+        .inner;
     let clicked = clicked.map(|(i, _)| i);
     let sort = head.and_then(|k| cols[k].1).map(|(c, _)| c);
     let idle = p.idle();
@@ -369,18 +407,109 @@ pub(super) fn draw_top(ui: &mut Ui, app: &mut App) {
     if let Some(c) = sort.filter(|_| idle) {
         app.on_key(KeyEvent::new(KeyCode::Char(c), KeyModifiers::NONE));
     }
+    if let Some(k) = chart_key.filter(|_| idle) {
+        app.on_key(KeyEvent::new(k, KeyModifiers::NONE));
+    }
 }
 
-fn proc_cells(row: &mut TableRow, q: &tc_core::top::Proc) {
+/// Memory per process name: name, sum and a bar scaled to the largest, `h` rows.
+fn mem_groups_table(ui: &mut Ui, groups: &[(String, u64)], row_h: f32, h: usize) {
+    let max = groups.first().map_or(1, |g| g.1.max(1)) as f32;
+    let cols = [
+        Column::initial(140.0)
+            .at_least(30.0)
+            .clip(true)
+            .resizable(true),
+        Column::exact(90.0),
+        Column::remainder(),
+    ];
+    let shown = groups.len().min(h);
+    ui.push_id("top_mem_groups", |ui| {
+        // rows are not selectable: `sel` past the end
+        click_table(
+            ui,
+            &cols,
+            &["Name", "Memory", ""],
+            &[1],
+            (row_h, 0, shown, usize::MAX),
+            |row, i| {
+                let (name, mem) = &groups[i];
+                row.col(|ui| left(ui, name.as_str()));
+                row.col(|ui| right(ui, human(*mem)));
+                row.col(|ui| {
+                    cell(ui, false, |ui| {
+                        ui.add(
+                            ProgressBar::new(*mem as f32 / max)
+                                .desired_width(ui.available_width())
+                                .corner_radius(CornerRadius::ZERO),
+                        )
+                    });
+                });
+            },
+        );
+    });
+}
+
+/// Process monitor charts: CPU, memory, network, disk in one row, then while `p.cores` a
+/// chart per core (at most 2 rows, they shrink to fit). Returns the key of a clicked chart:
+/// F2 for CPU, F3 for memory.
+fn top_chart_strip(ui: &mut Ui, p: &Top) -> Option<KeyCode> {
+    const CHART_H: f32 = 70.0;
+    const TILE_MIN_W: f32 = 60.0;
+    let gap = ui.spacing().item_spacing.x;
+    let w = ui.available_width();
+    let main = top_charts(p);
+    let cw = (w - gap * (main.len() - 1) as f32) / main.len() as f32;
+    let clicked = ui
+        .horizontal(|ui| {
+            let cpu = line_chart(ui, &main[0], vec2(cw, CHART_H), 12.0)
+                .on_hover_cursor(egui::CursorIcon::PointingHand)
+                .on_hover_text("F2: show / hide one chart per core");
+            let mem = line_chart(ui, &main[1], vec2(cw, CHART_H), 12.0)
+                .on_hover_cursor(egui::CursorIcon::PointingHand)
+                .on_hover_text("F3: show / hide memory per process name");
+            for c in &main[2..] {
+                line_chart(ui, c, vec2(cw, CHART_H), 12.0);
+            }
+            if cpu.clicked() {
+                Some(KeyCode::F(2))
+            } else {
+                mem.clicked().then_some(KeyCode::F(3))
+            }
+        })
+        .inner;
+    if !p.cores {
+        ui.add_space(2.0);
+        return clicked;
+    }
+    let cores = top_core_charts(p);
+    let n = cores.len();
+    let cols = if n as f32 * (TILE_MIN_W + gap) <= w + gap {
+        n
+    } else {
+        n.div_ceil(2)
+    };
+    let tw = (w - gap * cols.saturating_sub(1) as f32) / cols.max(1) as f32;
+    for row in cores.chunks(cols.max(1)) {
+        ui.horizontal(|ui| {
+            for c in row {
+                line_chart(ui, c, vec2(tw, CHART_H), 12.0);
+            }
+        });
+    }
+    ui.add_space(2.0);
+    clicked
+}
+
+/// The first `n` cells of a process row.
+fn proc_cells(row: &mut TableRow, q: &tc_core::top::Proc, n: usize) {
     row.col(|ui| right(ui, q.pid.to_string()));
     row.col(|ui| left(ui, q.user.as_str()));
     row.col(|ui| right(ui, format!("{:.1}", q.cpu)));
     row.col(|ui| right(ui, human(q.mem)));
     row.col(|ui| right(ui, (q.run / 60).to_string()));
-    let cmd = if q.cmd.is_empty() || q.cmd == q.name {
-        q.name.clone()
-    } else {
-        format!("{}  {}", q.name, q.cmd)
-    };
-    row.col(|ui| left(ui, cmd));
+    row.col(|ui| left(ui, q.name.as_str()));
+    if n > 6 {
+        row.col(|ui| left(ui, q.cmd.as_str()));
+    }
 }

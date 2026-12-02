@@ -7,7 +7,7 @@ use std::sync::Arc;
 use std::thread;
 use std::time::Duration;
 use tc_core::cmdline::LineEdit;
-use tc_core::top::{self, Criteria, Proc, ProcSort, Sampler, Snapshot};
+use tc_core::top::{self, Criteria, History, Proc, ProcSort, Sampler, Snapshot};
 use tc_core::vfs::Remote;
 
 const F_TEXT: &str = "Find (id, command, name)";
@@ -64,10 +64,19 @@ pub struct Top {
     /// Interval being typed (`s`), in seconds.
     pub every_edit: Option<LineEdit>,
     pub snap: Snapshot,
+    /// Chart values since the monitor opened.
+    pub hist: History,
+    /// One chart per core shown (F2, click on the CPU chart).
+    pub cores: bool,
+    /// Memory per process name, shown in place of the Command column (F3, click on the
+    /// memory chart); `None` while hidden. Of the filtered rows, largest first.
+    pub mem_groups: Option<Vec<(String, u64)>>,
     /// Indices into `snap.procs` matching the filter, in sort order.
     pub rows: Vec<usize>,
     pub sel: usize,
     pub sort: ProcSort,
+    /// Sort largest / Z first.
+    pub desc: bool,
     /// Applied filter values (popup rows) and the criteria they give.
     pub filter_rows: Vec<FormRow>,
     pub crit: Criteria,
@@ -92,9 +101,13 @@ impl Top {
             every_edit: None,
             remote,
             snap: Snapshot::default(),
+            hist: History::default(),
+            cores: false,
+            mem_groups: None,
             rows: Vec::new(),
             sel: 0,
             sort: ProcSort::Cpu,
+            desc: true,
             filter_rows: filter_rows(),
             crit: Criteria::default(),
             draft: None,
@@ -119,12 +132,25 @@ impl Top {
         self.rows.get(self.sel).map(|&i| &self.snap.procs[i])
     }
 
+    /// Sort by `key` in its natural direction; again on the same key flips it.
+    fn sort_by(&mut self, key: ProcSort) {
+        self.desc = if self.sort == key {
+            !self.desc
+        } else {
+            key.desc_first()
+        };
+        self.sort = key;
+    }
+
     /// Re-sort and re-filter; the cursor keeps its row, so the list does not jump under it.
     pub(in crate::app) fn refresh(&mut self) {
-        top::sort(&mut self.snap.procs, self.sort);
+        top::sort(&mut self.snap.procs, self.sort, self.desc);
         self.rows = (0..self.snap.procs.len())
             .filter(|&i| self.crit.matches(&self.snap.procs[i]))
             .collect();
+        if let Some(g) = &mut self.mem_groups {
+            *g = top::mem_by_name(self.rows.iter().map(|&i| &self.snap.procs[i]));
+        }
         self.sel = self.sel.min(self.rows.len().saturating_sub(1));
     }
 
@@ -133,7 +159,11 @@ impl Top {
         let mut new = None;
         while let Ok(r) = self.sampler.rx.try_recv() {
             match r {
-                Ok(s) => new = Some(s),
+                // every sample is a chart point, the table shows the newest
+                Ok(s) => {
+                    self.hist.push(&s);
+                    new = Some(s);
+                }
                 Err(e) => return Some(e.to_string()),
             }
         }
@@ -193,21 +223,28 @@ impl Top {
                 self.sampler.set_interval(self.every);
             }
             KeyCode::F(5) => self.sampler.set_interval(self.every),
+            KeyCode::F(2) => self.cores = !self.cores,
+            KeyCode::F(3) => {
+                self.mem_groups = self.mem_groups.is_none().then(Vec::new);
+            }
             KeyCode::Esc if self.crit.active() => {
                 self.filter_rows = filter_rows();
                 self.crit = Criteria::default();
             }
             KeyCode::Esc | KeyCode::Char('q') | KeyCode::F(10) => return false,
             KeyCode::Tab => {
-                self.sort = match self.sort {
-                    ProcSort::Cpu => ProcSort::Mem,
-                    ProcSort::Mem => ProcSort::Run,
-                    ProcSort::Run => ProcSort::Cpu,
-                };
+                let all = ProcSort::ALL;
+                let i = all.iter().position(|&s| s == self.sort).unwrap_or(0);
+                self.sort = all[(i + 1) % all.len()];
+                self.desc = self.sort.desc_first();
             }
-            KeyCode::Char('c') => self.sort = ProcSort::Cpu,
-            KeyCode::Char('m') => self.sort = ProcSort::Mem,
-            KeyCode::Char('r') => self.sort = ProcSort::Run,
+            KeyCode::Char('p') => self.sort_by(ProcSort::Pid),
+            KeyCode::Char('u') => self.sort_by(ProcSort::User),
+            KeyCode::Char('c') => self.sort_by(ProcSort::Cpu),
+            KeyCode::Char('m') => self.sort_by(ProcSort::Mem),
+            KeyCode::Char('r') => self.sort_by(ProcSort::Run),
+            KeyCode::Char('n') => self.sort_by(ProcSort::Name),
+            KeyCode::Char('o') => self.sort_by(ProcSort::Cmd),
             KeyCode::Char('/') | KeyCode::Char('f') => {
                 self.draft = Some(Draft {
                     rows: self.filter_rows.clone(),
@@ -361,7 +398,25 @@ mod tests {
         key(&mut app, KeyCode::Tab);
         assert_eq!(top(&app).sort, ProcSort::Run);
         key(&mut app, KeyCode::Tab);
-        assert_eq!(top(&app).sort, ProcSort::Cpu);
+        assert_eq!(top(&app).sort, ProcSort::Name);
+        for _ in 0..4 {
+            key(&mut app, KeyCode::Tab);
+        }
+        assert_eq!((top(&app).sort, top(&app).desc), (ProcSort::Cpu, true));
+        key(&mut app, KeyCode::Char('o'));
+        assert_eq!((top(&app).sort, top(&app).desc), (ProcSort::Cmd, false));
+        key(&mut app, KeyCode::Char('o'));
+        assert_eq!((top(&app).sort, top(&app).desc), (ProcSort::Cmd, true));
+        key(&mut app, KeyCode::Char('c'));
+        assert_eq!((top(&app).sort, top(&app).desc), (ProcSort::Cpu, true));
+        key(&mut app, KeyCode::Char('c'));
+        assert_eq!((top(&app).sort, top(&app).desc), (ProcSort::Cpu, false));
+        key(&mut app, KeyCode::Char('c'));
+        key(&mut app, KeyCode::F(3));
+        let g = top(&app).mem_groups.as_ref().unwrap();
+        assert!(!g.is_empty() && g.is_sorted_by(|a, b| a.1 >= b.1));
+        key(&mut app, KeyCode::F(3));
+        assert!(top(&app).mem_groups.is_none());
         key(&mut app, KeyCode::Char('/'));
         type_keys(&mut app, &std::process::id().to_string());
         let p = top(&app);
@@ -405,6 +460,35 @@ mod tests {
         assert!(top(&app).confirm.is_none());
         key(&mut app, KeyCode::Esc);
         assert!(matches!(app.mode, Mode::Normal));
+    }
+
+    /// Every snapshot is a chart point, one value per core; F2 shows and hides the core charts.
+    #[test]
+    fn charts_follow_snapshots_and_f2_toggles_cores() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut app = two_panels(dir.path(), dir.path());
+        with(&mut app, KeyCode::Char('p'), KeyModifiers::CONTROL);
+        top(&app)
+            .sampler
+            .set_interval(std::time::Duration::from_millis(50));
+        while top(&app).hist.len() < 2 {
+            app.tick();
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+        let p = top(&app);
+        let last = p.hist.points().last().unwrap();
+        assert_eq!(last.cores.len(), p.snap.cores);
+        assert!(last.cpu.is_some() && last.net.is_some());
+        let charts = fmt::top_charts(p);
+        assert!(charts[0].title.starts_with("CPU ") && charts[0].lines.len() == 1);
+        assert!(charts[1].title.contains("Swap") && charts[1].lines.len() == 1);
+        assert_eq!(charts[1].lines[0].len(), p.hist.len());
+        assert_eq!(fmt::top_core_charts(p).len(), p.snap.cores);
+        assert!(!p.cores);
+        key(&mut app, KeyCode::F(2));
+        assert!(top(&app).cores);
+        key(&mut app, KeyCode::F(2));
+        assert!(!top(&app).cores);
     }
 
     /// `i`: info popup of the selected process, closed by i, Esc, F10; other keys wait.

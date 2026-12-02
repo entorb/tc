@@ -22,7 +22,7 @@ use crate::app::{
     App, Filter, FormRow, Found, Input, ListRow, Mode, Ncdu, Op, Step, Sync, Top, Xfer, list_rows,
 };
 use tc_core::sync::{Item, Status};
-use tc_core::top::{Criteria, Proc, ProcSort};
+use tc_core::top::{Criteria, History, Point, Proc, ProcSort};
 
 pub use help::{
     HELP_CONFLICT, HELP_EDIT, HELP_FIND_FORM, HELP_FOUND, HELP_LISTS, HELP_MAIN, HELP_NCDU,
@@ -864,9 +864,13 @@ pub fn ncdu_footer(st: &Ncdu) -> String {
 pub fn top_title(p: &Top) -> String {
     let src = p.remote.as_ref().map_or("local", |r| r.url());
     let key = match p.sort {
+        ProcSort::Pid => "pid",
+        ProcSort::User => "user",
         ProcSort::Cpu => "cpu",
         ProcSort::Mem => "mem",
         ProcSort::Run => "run",
+        ProcSort::Name => "name",
+        ProcSort::Cmd => "cmd",
     };
     let t = format!("{src} [{key}] [every {}s]", p.every.as_secs_f64());
     t + &proc_filter_tag(&p.crit)
@@ -895,6 +899,92 @@ pub fn top_header(p: &Top) -> String {
         mem(s.swap_used, s.swap_total),
         thousands(s.procs.len() as u64)
     )
+}
+
+/// One process monitor chart: title with the current values, lines (oldest point first) drawn
+/// from 0 to `max`; no lines = unknown on this system.
+#[derive(Debug, PartialEq)]
+pub struct Chart {
+    pub title: String,
+    pub lines: Vec<Vec<f32>>,
+    pub max: f32,
+}
+
+/// Series of `f` over the history; empty when no point knows the value.
+fn series(h: &History, f: impl Fn(&Point) -> Option<f32>) -> Vec<f32> {
+    if h.points().all(|p| f(p).is_none()) {
+        return Vec::new();
+    }
+    h.points().map(|p| f(p).unwrap_or(0.0)).collect()
+}
+
+/// Rate chart (bytes per second), scaled to its largest value (at least 1 KiB/s).
+fn rate_chart(
+    name: &str,
+    [a, b]: [&str; 2],
+    now: Option<[u64; 2]>,
+    h: &History,
+    f: impl Fn(&Point) -> Option<[f32; 2]>,
+) -> Chart {
+    let title = match now {
+        Some([x, y]) => format!("{name}  {a} {}/s  {b} {}/s", human(x), human(y)),
+        None => format!("{name}  -"),
+    };
+    let lines: Vec<Vec<f32>> = [0, 1]
+        .map(|i| series(h, |p| f(p).map(|v| v[i])))
+        .into_iter()
+        .filter(|l| !l.is_empty())
+        .collect();
+    let max = lines.iter().flatten().fold(1024.0_f32, |m, &v| m.max(v));
+    Chart { title, lines, max }
+}
+
+/// Charts above the process list: CPU, memory and swap, network, disk.
+pub fn top_charts(p: &Top) -> [Chart; 4] {
+    let (s, h) = (&p.snap, &p.hist);
+    let pct = |used: u64, total: u64| match total {
+        0 => "-".to_owned(),
+        _ => format!("{:.0}%", used as f64 * 100.0 / total as f64),
+    };
+    let mem = Chart {
+        title: format!(
+            "Mem {}  Swap {}",
+            pct(s.mem_used, s.mem_total),
+            pct(s.swap_used, s.swap_total)
+        ),
+        lines: vec![series(h, |p| p.mem)]
+            .into_iter()
+            .filter(|l| !l.is_empty())
+            .collect(),
+        max: 100.0,
+    };
+    [
+        Chart {
+            title: format!(
+                "CPU {}",
+                s.cpu.map_or_else(|| "-".to_owned(), |c| format!("{c:.0}%"))
+            ),
+            lines: vec![series(h, |p| p.cpu)]
+                .into_iter()
+                .filter(|l| !l.is_empty())
+                .collect(),
+            max: 100.0,
+        },
+        mem,
+        rate_chart("Network", ["Rx", "Tx"], s.net, h, |p| p.net),
+        rate_chart("Disk", ["R", "W"], s.disk, h, |p| p.disk),
+    ]
+}
+
+/// One small chart per core, titled with its number and current usage.
+pub fn top_core_charts(p: &Top) -> Vec<Chart> {
+    (p.snap.per_core.iter().enumerate())
+        .map(|(i, now)| Chart {
+            title: format!("{i}: {now:.0}%"),
+            lines: vec![series(&p.hist, |q| q.cores.get(i).copied())],
+            max: 100.0,
+        })
+        .collect()
 }
 
 /// Column titles matching [`proc_row`].
@@ -1114,7 +1204,11 @@ pub fn highlight(
 
 #[cfg(test)]
 mod tests {
-    use super::{PROC_COLS, UnicodeWidthStr, elide, fit, fmt_date, proc_col_key, thousands};
+    use super::{
+        History, PROC_COLS, UnicodeWidthStr, elide, fit, fmt_date, proc_col_key, rate_chart,
+        thousands,
+    };
+    use tc_core::top::Snapshot;
 
     #[test]
     fn elide_keeps_both_ends() {
@@ -1158,5 +1252,22 @@ mod tests {
         let w = fit("日本語", 5);
         assert_eq!(w.width(), 5);
         assert!(w.trim_end().ends_with('…'));
+    }
+
+    /// Rate charts: unknown shows `-` and no lines, known scales to the largest value.
+    #[test]
+    fn rate_chart_titles_and_scale() {
+        let mut h = History::default();
+        h.push(&Snapshot::default());
+        let c = rate_chart("Net", ["in", "out"], None, &h, |p| p.net);
+        assert_eq!((c.title.as_str(), c.lines.len()), ("Net  -", 0));
+        h.push(&Snapshot {
+            net: Some([4096, 10]),
+            ..Snapshot::default()
+        });
+        let c = rate_chart("Net", ["in", "out"], Some([4096, 10]), &h, |p| p.net);
+        assert_eq!(c.title, "Net  in 4.0 K/s  out 10 B/s");
+        assert_eq!(c.lines, [vec![0.0, 4096.0], vec![0.0, 10.0]]);
+        assert_eq!(c.max, 4096.0);
     }
 }

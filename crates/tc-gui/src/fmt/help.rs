@@ -132,7 +132,7 @@ Ctrl+F          find files (also Alt+F7)
 Alt+F7          find files
 Ctrl+E          synchronize directories (left / right panel)
 :               command line (Up/Down: earlier commands);
-                Ctrl+C / X / V copy
+                Ctrl+C copy, Ctrl+X cut, Ctrl+V paste
 Alt+F8          command line with the last command
 Ctrl+O          open a terminal in this directory (local panels only)
 
@@ -549,18 +549,29 @@ means overloaded. The cursor keeps its row while the
 list re-sorts. On an SFTP panel the list comes from the
 server's /proc and ps. RUN is the time since the
 process started, in minutes.
+Charts above the list: CPU, memory (% of total; swap
+as text), network (Rx / Tx, loopback excluded), disk
+(read / write); one per core with F2 or a click on
+the CPU chart. They cover the time
+since the monitor opened; older points get averaged
+as it grows. On a server they need Linux /proc and
+/sys/block, else `-`.
 
 == Move ==
 Up/Down         move cursor
 PgUp/PgDn       page up / down
 Home/End        first / last process
 Mouse wheel     scroll
-Click header    sort by CPU or memory (GUI)
+Click header    sort by that column, again: reverse (GUI);
+                drag a title's edge to resize the column
 
 == Keys ==
-Tab             toggle sort: CPU, memory, runtime
-                (largest first)
-c / m / r       sort by CPU / memory / runtime
+Tab             next sort column (CPU, memory, runtime
+                largest first, others ascending)
+p / u / c / m   sort by PID / user / CPU / memory,
+r / n / o       runtime / name / command (CPU, memory,
+                runtime largest first, others ascending);
+                the same key again: reverse
 / or f          filter popup, all fields optional:
                 Find: id, command or name, * wildcard
                   (fire*, *--x*, 42*; no * = substring)
@@ -568,6 +579,11 @@ c / m / r       sort by CPU / memory / runtime
                 Tab / Up / Down move, Enter applies,
                 Esc cancels; Esc with no popup clears
 Ctrl+R / F5     sample now
+F2              show / hide one chart per core (also a
+                click on the CPU chart)
+F3              show / hide memory summed per process name
+                (filtered rows) in place of the Command
+                column (also a click on the memory chart)
 s               update interval in seconds (default 2):
                 Enter sets, Esc keeps
 i               info popup of the selected process
