@@ -1,16 +1,18 @@
 //! Reusable egui pieces: text fields, list rows, table cells and click tables.
 //! Check here before writing a new helper; shared ones go here.
 
-use super::{MUTED, mono};
+use super::{ACCENT, MARK, MUTED, TEXT, mono};
 use crate::keys;
 use eframe::egui::text::{CCursor, CCursorRange};
 use eframe::egui::{
-    self, Align, Button, Context, Event, Id, Label, Layout, RichText, Sense, TextEdit, TextStyle,
-    Ui,
+    self, Align, Align2, Button, Color32, Context, CornerRadius, Event, FontId, Id, Label, Layout,
+    Mesh, Pos2, RichText, Sense, Shape, Stroke, StrokeKind, TextEdit, TextStyle, Ui, Vec2, pos2,
+    vec2,
 };
 use egui_extras::{Column, TableBuilder, TableRow};
 use tc_core::cmdline::LineEdit;
 use tc_gui::app::App;
+use tc_gui::fmt::Chart;
 /// Single-line text of `l` with a caret at its cursor.
 pub(super) fn line_edit(ui: &mut Ui, l: &LineEdit) {
     text_box(ui, l, true);
@@ -228,4 +230,56 @@ pub(super) fn click_table<S: AsRef<str>>(
             });
         });
     (clicked, head_click)
+}
+
+/// Line chart in a framed box of `size`: each line spans the full width (oldest point left),
+/// scaled from 0 to `c.max`, with a light fill below; the title sits top left, above the lines.
+pub(super) fn line_chart(ui: &mut Ui, c: &Chart, size: Vec2, font: f32) -> egui::Response {
+    let (rect, resp) = ui.allocate_exact_size(size, Sense::click());
+    let p = ui.painter_at(rect);
+    p.rect_filled(rect, CornerRadius::ZERO, Color32::from_gray(20));
+    // lines stay below the title
+    let plot = rect.with_min_y(rect.top() + font + 4.0);
+    for (line, color) in c.lines.iter().zip([ACCENT, MARK]) {
+        let n = line.len().saturating_sub(1).max(1) as f32;
+        let pts: Vec<Pos2> = (line.iter().enumerate())
+            .map(|(i, &v)| {
+                let y = (v / c.max).clamp(0.0, 1.0);
+                pos2(
+                    plot.left() + plot.width() * i as f32 / n,
+                    plot.bottom() - plot.height() * y,
+                )
+            })
+            .collect();
+        p.add(area(&pts, rect.bottom(), color.gamma_multiply(0.25)));
+        p.add(Shape::line(pts, Stroke::new(1.5, color)));
+    }
+    p.rect_stroke(
+        rect,
+        CornerRadius::ZERO,
+        Stroke::new(1.0, MUTED),
+        StrokeKind::Inside,
+    );
+    p.text(
+        rect.left_top() + vec2(4.0, 2.0),
+        Align2::LEFT_TOP,
+        &c.title,
+        FontId::proportional(font),
+        TEXT,
+    );
+    resp
+}
+
+/// Filled area between the polyline `pts` and the horizontal line at `bottom`.
+fn area(pts: &[Pos2], bottom: f32, color: Color32) -> Mesh {
+    let mut m = Mesh::default();
+    for w in pts.windows(2) {
+        let i = m.vertices.len() as u32;
+        for v in [w[0], w[1], pos2(w[1].x, bottom), pos2(w[0].x, bottom)] {
+            m.colored_vertex(v, color);
+        }
+        m.add_triangle(i, i + 1, i + 2);
+        m.add_triangle(i, i + 2, i + 3);
+    }
+    m
 }

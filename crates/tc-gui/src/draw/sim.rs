@@ -111,6 +111,13 @@ fn top_keys_in_gui() {
     let shown = frame(&ctx, &mut app, &mut look, vec![]);
     assert!(shown.contains("update every (seconds)> "), "{shown}");
     assert!(shown.contains("s Interval"), "{shown}");
+    // the prompt is an egui field: typing reaches the interval line
+    frame(&ctx, &mut app, &mut look, vec![Event::Text("7".into())]);
+    frame(&ctx, &mut app, &mut look, vec![]);
+    assert!(
+        matches!(&app.mode, Mode::Top(p) if p.every_edit.as_ref().is_some_and(|l| l.text.ends_with('7'))),
+        "typed digit"
+    );
     frame(
         &ctx,
         &mut app,
@@ -124,7 +131,7 @@ fn top_keys_in_gui() {
         vec![press(Key::F1, Modifiers::NONE)],
     );
     assert!(app.help, "F1");
-    assert_eq!(app.footer_keys()[3].0, "s Interval");
+    assert!(app.footer_keys().iter().any(|k| k.0 == "s Interval"));
 }
 
 /// Screen rect of the first painted text starting with `want`.
@@ -172,8 +179,17 @@ fn table_headers_share_one_line() {
         &mut look,
         vec![press(Key::P, Modifiers::CTRL)],
     );
-    let procs = ["PID", "User", "CPU %", "Memory", "Min", "Command"];
+    let procs = ["PID", "User", "CPU %", "Memory", "Min", "Name", "Command"];
     assert_one_line(&ctx, &mut app, &mut look, &procs);
+    // F3: memory per name replaces the Command column, beside the table
+    frame(
+        &ctx,
+        &mut app,
+        &mut look,
+        vec![press(Key::F3, Modifiers::NONE)],
+    );
+    assert!(matches!(&app.mode, Mode::Top(t) if t.mem_groups.is_some()));
+    assert_one_line(&ctx, &mut app, &mut look, &["PID", "CPU %", "Min"]);
 }
 
 #[test]

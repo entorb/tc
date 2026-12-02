@@ -304,8 +304,10 @@ pub const NCDU_FOOTER: [(&str, KeyCode, KeyModifiers); 9] = [
 ];
 
 /// F-key bar of the process monitor.
-pub const TOP_FOOTER: [(&str, KeyCode, KeyModifiers); 8] = [
+pub const TOP_FOOTER: [(&str, KeyCode, KeyModifiers); 10] = [
     ("F1 Help", KeyCode::F(1), KeyModifiers::NONE),
+    ("F2 Cores", KeyCode::F(2), KeyModifiers::NONE),
+    ("F3 Mem", KeyCode::F(3), KeyModifiers::NONE),
     ("Tab Sort", KeyCode::Tab, KeyModifiers::NONE),
     ("/ Filter", KeyCode::Char('/'), KeyModifiers::NONE),
     ("s Interval", KeyCode::Char('s'), KeyModifiers::NONE),

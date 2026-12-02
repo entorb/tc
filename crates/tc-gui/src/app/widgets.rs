@@ -125,9 +125,9 @@ impl Mode {
             Mode::Filter(f) => text_row(&mut f.rows, f.focus),
             Mode::ConnEdit(f) => text_row(&mut f.rows, f.focus),
             Mode::Top(p) => p
-                .draft
+                .every_edit
                 .as_mut()
-                .and_then(|d| text_row(&mut d.rows, d.focus)),
+                .or_else(|| (p.draft.as_mut()).and_then(|d| text_row(&mut d.rows, d.focus))),
             _ => None,
         }
     }
