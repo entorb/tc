@@ -15,7 +15,6 @@ use anyhow::Context;
 use eframe::egui::{self, ViewportCommand};
 use tc_core::panel::Panel;
 use tc_core::view::Viewer;
-use tc_gui::KeyModifiers;
 use tc_gui::app::{App, Mode};
 
 /// Wheel distance (points) of one 3-line scroll step in viewer and editor.
@@ -122,20 +121,30 @@ impl Gui {
             }
             // an inline editor with the keyboard takes typing, Enter, Ctrl+Z and paste itself
             let editing = self.app.rename_editor_focused();
+            // in the file panel Ctrl+V pastes files; elsewhere clipboard keys act on text
+            if (field || editing || !self.app.panel_keys())
+                && let Some(clip) = keys::field_clipboard(ev, || system_text().unwrap_or_default())
+            {
+                match clip {
+                    // a focused text field (`:` line, prompts, rename editor) copies, cuts, pastes itself
+                    _ if field || editing => ctx.input_mut(|i| i.events.push(clip)),
+                    egui::Event::Paste(t) => {
+                        if !t.is_empty() {
+                            self.app.on_paste(t);
+                        }
+                    }
+                    // Ctrl+C / Ctrl+X stay app keys (editor, process monitor)
+                    _ => {
+                        if let Some(keys::Input::Key(k)) = keys::translate(ev, false) {
+                            self.app.on_key(k);
+                        }
+                    }
+                }
+                continue;
+            }
             match keys::translate_for(ev, alt && !typed, field) {
                 Some(keys::Input::Key(k)) if editing && !keys::app_key_in_editor(&k) => {}
                 Some(keys::Input::Paste(_)) if editing => {}
-                // in the file panel Ctrl+V pastes files; elsewhere it pastes text into the prompt or editor
-                Some(keys::Input::Key(k))
-                    if k.code == tc_gui::KeyCode::Char('v')
-                        && k.modifiers == KeyModifiers::CONTROL
-                        && !field
-                        && !self.app.panel_keys() =>
-                {
-                    if let Some(text) = system_text() {
-                        self.app.on_paste(text);
-                    }
-                }
                 Some(keys::Input::Key(k)) => self.app.on_key(k),
                 Some(keys::Input::Paste(t)) => self.app.on_paste(t),
                 None => {}

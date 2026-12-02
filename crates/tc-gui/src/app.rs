@@ -1173,8 +1173,26 @@ impl App {
             Mode::Xfer(Xfer {
                 rename: Some(l), ..
             }) => paste_line(l, &text),
-            _ => {}
+            _ => {
+                // lines the app draws itself (list `/` filters, update interval): the empty key
+                // runs their side effects (rows rebuild)
+                if let Some(l) = self.typed_line() {
+                    paste_line(l, &text);
+                    self.on_key(KeyEvent::new(KeyCode::Null, KeyModifiers::NONE));
+                }
+            }
         }
+    }
+
+    /// Line typed into outside an egui text field, if one is open.
+    fn typed_line(&mut self) -> Option<&mut LineEdit> {
+        let f = match &mut self.mode {
+            Mode::Top(p) => return p.every_edit.as_mut(),
+            Mode::Ncdu(st) => &mut st.filter,
+            Mode::Found(f) => &mut f.filter,
+            _ => &mut self.list_filter,
+        };
+        f.editing.then_some(&mut f.line)
     }
 
     /// True where keys go to the file panel (no prompt, dialog or help open).

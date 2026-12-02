@@ -77,6 +77,26 @@ pub fn field_event(ev: &Event, alt: bool) -> bool {
     }
 }
 
+/// Clipboard shortcut as the event a focused text field handles: with `clipboard_shortcuts`
+/// off, egui sends no Copy / Cut / Paste. `paste` reads the system clipboard, only on paste.
+pub fn field_clipboard(ev: &Event, paste: impl FnOnce() -> String) -> Option<Event> {
+    let Event::Key {
+        key,
+        pressed: true,
+        modifiers: m,
+        ..
+    } = ev
+    else {
+        return None;
+    };
+    match (key, m.command, m.shift) {
+        (Key::C | Key::Insert, true, false) => Some(Event::Copy),
+        (Key::X, true, false) | (Key::Delete, false, true) => Some(Event::Cut),
+        (Key::V, true, false) | (Key::Insert, false, true) => Some(Event::Paste(paste())),
+        _ => None,
+    }
+}
+
 /// [`translate`] for the app: nothing for events the focused text field `field` handles itself.
 pub fn translate_for(ev: &Event, alt: bool, field: bool) -> Option<Input> {
     if field && field_event(ev, alt) {
@@ -205,8 +225,8 @@ fn char_key(k: Key, mods: KeyModifiers) -> Option<KeyCode> {
 #[cfg(test)]
 mod tests {
     use super::{
-        Event, ImeEvent, Input, Key, KeyCode, KeyModifiers, Modifiers, is_alt_char, mac_cmd_arrow,
-        option_typed, translate,
+        Event, ImeEvent, Input, Key, KeyCode, KeyModifiers, Modifiers, field_clipboard,
+        is_alt_char, mac_cmd_arrow, option_typed, translate,
     };
 
     #[test]
@@ -307,5 +327,21 @@ mod tests {
             translate(&Event::Paste("a\nb".into()), false),
             Some(Input::Paste(t)) if t == "a\nb"
         ));
+    }
+
+    /// Ctrl+C / X / V and Ctrl/Shift+Insert, Shift+Delete become the field's clipboard events.
+    #[test]
+    fn field_clipboard_shortcuts() {
+        let ctrl = Modifiers::COMMAND;
+        let shift = Modifiers::SHIFT;
+        let clip = |k, m| field_clipboard(&press(k, m), || "x".into());
+        assert_eq!(clip(Key::C, ctrl), Some(Event::Copy));
+        assert_eq!(clip(Key::Insert, ctrl), Some(Event::Copy));
+        assert_eq!(clip(Key::X, ctrl), Some(Event::Cut));
+        assert_eq!(clip(Key::Delete, shift), Some(Event::Cut));
+        assert_eq!(clip(Key::V, ctrl), Some(Event::Paste("x".into())));
+        assert_eq!(clip(Key::Insert, shift), Some(Event::Paste("x".into())));
+        assert_eq!(clip(Key::C, ctrl | shift), None);
+        assert_eq!(clip(Key::V, Modifiers::NONE), None);
     }
 }

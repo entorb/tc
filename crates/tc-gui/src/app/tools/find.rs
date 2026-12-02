@@ -844,7 +844,7 @@ mod tests {
         };
         assert_eq!(n(&app), (3, 3));
         key(&mut app, KeyCode::Char('/'));
-        type_keys(&mut app, "b.");
+        app.on_paste("b.".into()); // paste rebuilds like typing
         assert_eq!(n(&app), (3, 1));
         key(&mut app, KeyCode::Enter);
         key(&mut app, KeyCode::Enter); // panelizes the shown result only

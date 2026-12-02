@@ -386,12 +386,18 @@ mod tests {
         type_keys(&mut app, "0,5");
         key(&mut app, KeyCode::Enter);
         assert_eq!(top(&app).every, std::time::Duration::from_millis(500));
+        // pasted text lands in the interval line
+        key(&mut app, KeyCode::Char('s'));
+        with(&mut app, KeyCode::Char('u'), KeyModifiers::CONTROL);
+        app.on_paste("3".into());
+        key(&mut app, KeyCode::Enter);
+        assert_eq!(top(&app).every, std::time::Duration::from_secs(3));
         key(&mut app, KeyCode::Char('s'));
         with(&mut app, KeyCode::Char('u'), KeyModifiers::CONTROL);
         type_keys(&mut app, "0");
         key(&mut app, KeyCode::Enter);
         let p = top(&app);
-        assert_eq!(p.every, std::time::Duration::from_millis(500));
+        assert_eq!(p.every, std::time::Duration::from_secs(3));
         assert!(p.status.contains("0.5 to 3600"));
         key(&mut app, KeyCode::F(8));
         assert!(top(&app).confirm.is_some());

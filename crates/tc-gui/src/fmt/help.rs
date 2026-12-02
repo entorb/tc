@@ -131,7 +131,8 @@ Ctrl+F12        filter popup, as /
 Ctrl+F          find files (also Alt+F7)
 Alt+F7          find files
 Ctrl+E          synchronize directories (left / right panel)
-:               command line (Up/Down: earlier commands)
+:               command line (Up/Down: earlier commands);
+                Ctrl+C / X / V copy
 Alt+F8          command line with the last command
 Ctrl+O          open a terminal in this directory (local panels only)
 
