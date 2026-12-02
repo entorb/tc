@@ -61,7 +61,8 @@ Adding features of
 ![Processes](screenshots/top.png)
 
 - CPU, memory, load
-- sort, filter, kill
+- charts since opening: CPU, memory, network, disk; per core on click or `F2`; memory per process name as bars on click or `F3` (older points averaged; servers: Linux only)
+- sort, filter, kill, copy command line (`CTRL+C`)
 - local or remote (SSH/SFTP)
 
 ### Multi-file rename `CTRL+M`
