@@ -172,7 +172,7 @@ pub(super) fn right(ui: &mut Ui, text: impl Into<String>) {
 }
 
 pub(super) fn left(ui: &mut Ui, text: impl Into<String>) {
-    ui.add(Label::new(text.into()).truncate());
+    cell(ui, false, |ui| ui.add(Label::new(text.into()).truncate()));
 }
 
 /// Header cells; the columns in `right_cols` are right-aligned. Returns the clicked column.

@@ -101,12 +101,12 @@ pub(super) fn sync_color(st: Status) -> Color32 {
 }
 
 fn sync_cells(row: &mut TableRow, (name, st, comment): &(String, Status, String)) {
-    row.col(|ui| cell(ui, false, |ui| left(ui, name.as_str())));
+    row.col(|ui| left(ui, name.as_str()));
     row.col(|ui| {
         let icon = RichText::new(st.icon()).color(sync_color(*st));
         ui.centered_and_justified(|ui| ui.label(icon));
     });
-    row.col(|ui| cell(ui, false, |ui| left(ui, comment.as_str())));
+    row.col(|ui| left(ui, comment.as_str()));
 }
 
 /// Status line of Dir Size (totals or its `:` prompt) and processes (footer or prompt).
@@ -287,7 +287,7 @@ pub(super) fn draw_ncdu(ui: &mut Ui, app: &mut App) {
 fn ncdu_cells(row: &mut TableRow, c: &NcduCols) {
     row.col(|ui| {
         if c.marked {
-            ui.label(RichText::new("*").color(MARK));
+            cell(ui, false, |ui| ui.label(RichText::new("*").color(MARK)));
         }
     });
     row.col(|ui| right(ui, c.value.as_str()));

@@ -232,13 +232,15 @@ fn entry_row(
     }
     let name = RichText::new(name).color(color);
     row.col(|ui| {
-        ui.add(Label::new(if is_dir { name.strong() } else { name }).truncate());
+        cell(ui, false, |ui| {
+            ui.add(Label::new(if is_dir { name.strong() } else { name }).truncate())
+        });
     });
     row.col(|ui| {
         cell(ui, true, |ui| ui.label(RichText::new(size).color(color)));
     });
     row.col(|ui| {
-        ui.label(RichText::new(date).color(MUTED));
+        cell(ui, false, |ui| ui.label(RichText::new(date).color(MUTED)));
     });
     let r = row.response();
     if r.double_clicked() {

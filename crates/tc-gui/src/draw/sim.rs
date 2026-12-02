@@ -177,6 +177,21 @@ fn table_headers_share_one_line() {
 }
 
 #[test]
+/// A panel row's name, size and date sit on one line (left- and right-aligned cells mixed).
+fn panel_row_cells_share_one_line() {
+    let tmp = tempfile::tempdir().unwrap();
+    std::fs::write(tmp.path().join("a.txt"), "abc").unwrap();
+    let open = || Panel::open(tmp.path()).unwrap();
+    let mut app = App::new(open(), open());
+    let (ctx, mut look) = (egui::Context::default(), Look::default());
+    frame(&ctx, &mut app, &mut look, vec![]);
+    let e = app.panels[0].entries().iter().find(|e| e.name == "a.txt");
+    let today = jiff::ZonedDateTime::now().date();
+    let [name, size, date] = tc_gui::fmt::entry_cols(&app, 0, e.unwrap(), today);
+    assert_one_line(&ctx, &mut app, &mut look, &[&name, &size, &date]);
+}
+
+#[test]
 /// A click on a sortable process column title sorts by it (shared `head_row`).
 fn top_header_click_sorts() {
     let tmp = tempfile::tempdir().unwrap();
