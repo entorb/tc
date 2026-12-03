@@ -13,6 +13,10 @@ fn main() -> std::io::Result<()> {
     std::fs::write(&ico, ico_bytes(&icon::floppy_rgba(), icon::N))?;
     let mut res = winresource::WindowsResource::new();
     res.set_icon(&ico.to_string_lossy());
+    // Task Manager shows FileDescription; winresource defaults both to the package name
+    // U+2019: winresource writes an ASCII apostrophe as `\'`, unverified with rc.exe
+    res.set("FileDescription", "Torben\u{2019}s Commander");
+    res.set("ProductName", "Torben\u{2019}s Commander");
     res.compile()
 }
 
