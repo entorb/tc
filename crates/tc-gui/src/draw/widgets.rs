@@ -10,6 +10,7 @@ use eframe::egui::{
     vec2,
 };
 use egui_extras::{Column, TableBuilder, TableRow};
+use std::borrow::Cow;
 use tc_core::cmdline::LineEdit;
 use tc_gui::app::App;
 use tc_gui::fmt::Chart;
@@ -241,6 +242,7 @@ pub(super) fn line_chart(ui: &mut Ui, c: &Chart, size: Vec2, font: f32) -> egui:
     // lines stay below the title
     let plot = rect.with_min_y(rect.top() + font + 4.0);
     for (line, color) in c.lines.iter().zip([ACCENT, MARK]) {
+        let line = peaks(line, plot.width() as usize);
         let n = line.len().saturating_sub(1).max(1) as f32;
         let pts: Vec<Pos2> = (line.iter().enumerate())
             .map(|(i, &v)| {
@@ -270,6 +272,21 @@ pub(super) fn line_chart(ui: &mut Ui, c: &Chart, size: Vec2, font: f32) -> egui:
     resp
 }
 
+/// `line` cut to at most `max` values (at least 2), each the largest of its stretch: a chart
+/// shows no more than one per point of width, and every value is tessellated every frame.
+fn peaks(line: &[f32], max: usize) -> Cow<'_, [f32]> {
+    let (len, max) = (line.len(), max.max(2));
+    if len <= max {
+        return line.into();
+    }
+    (0..max)
+        .map(|i| {
+            let part = &line[i * len / max..(i + 1) * len / max];
+            part.iter().copied().fold(f32::MIN, f32::max)
+        })
+        .collect()
+}
+
 /// Filled area between the polyline `pts` and the horizontal line at `bottom`.
 fn area(pts: &[Pos2], bottom: f32, color: Color32) -> Mesh {
     let mut m = Mesh::default();
@@ -282,4 +299,20 @@ fn area(pts: &[Pos2], bottom: f32, color: Color32) -> Mesh {
         m.add_triangle(i, i + 2, i + 3);
     }
     m
+}
+
+#[cfg(test)]
+mod tests {
+    use super::peaks;
+
+    #[test]
+    fn long_chart_lines_keep_their_peaks() {
+        let mut line = vec![1.0; 500];
+        line[321] = 9.0;
+        let cut = peaks(&line, 60);
+        assert_eq!(cut.len(), 60);
+        assert_eq!(cut.iter().filter(|&&v| v == 9.0).count(), 1);
+        assert_eq!(*peaks(&[1.0, 2.0], 60), [1.0, 2.0]);
+        assert_eq!(*peaks(&[1.0, 3.0, 2.0], 0), [1.0, 3.0]);
+    }
 }

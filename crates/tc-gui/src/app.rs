@@ -416,12 +416,14 @@ impl App {
         let working = match &self.mode {
             Mode::Work(_) | Mode::Xfer(_) | Mode::Connecting(_) => true,
             Mode::ConnPick(p) => p.rows.is_none(),
-            Mode::Found(f) => f.running,
-            Mode::Sync(s) => s.comparing(),
-            Mode::Ncdu(s) => s.scanning() || s.deleting.is_some(),
-            // the first snapshot and a kill result at once, later snapshots are seconds apart
-            Mode::Top(p) if p.rows.is_empty() || p.kill.is_some() => true,
-            Mode::Top(_) => return Duration::from_millis(500),
+            Mode::Found(f) if f.running => true,
+            Mode::Sync(s) if s.comparing() => true,
+            Mode::Ncdu(s) if s.scanning() || s.deleting.is_some() => true,
+            Mode::Top(p) if p.kill.is_some() => true,
+            // snapshots are seconds apart
+            Mode::Top(p) => return p.next_sample(),
+            // finished tool screens change on input only and are not watched for disk changes
+            Mode::Ncdu(_) | Mode::Found(_) | Mode::Sync(_) => return Duration::from_secs(60),
             _ => false,
         };
         if working || self.dir_job.is_some() || panels.any(|p| p.loading().is_some()) {

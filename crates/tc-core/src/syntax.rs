@@ -456,7 +456,14 @@ pub fn lang(path: &Path) -> Option<&'static Lang> {
 
 /// Markdown: `line` opens or closes a code fence.
 pub fn is_fence(line: &str) -> bool {
-    line.trim_start().starts_with("```")
+    is_fence_chars(line.chars())
+}
+
+/// [`is_fence`] for text that is no `str`, without copying it.
+pub(crate) fn is_fence_chars(line: impl Iterator<Item = char>) -> bool {
+    line.skip_while(|c| c.is_whitespace())
+        .take(3)
+        .eq("```".chars())
 }
 
 /// Markdown block a line belongs to, for [`md_blank_lines`].

@@ -9,7 +9,7 @@ use std::time::{Duration, Instant};
 
 use sysinfo::{
     DiskRefreshKind, Disks, Networks, Pid, ProcessRefreshKind, ProcessesToUpdate, Signal, System,
-    ThreadKind, UpdateKind, Users,
+    UpdateKind, Users,
 };
 
 use crate::search;
@@ -334,7 +334,9 @@ fn local_loop(tx: &Sender<Result<Snapshot>>, ctl: &Receiver<Duration>, mut every
         let _ = tx.send(Err(Error::Process("cannot read system information".into())));
         return;
     };
+    // threads are not listed, and reading them costs more than the processes
     let kind = ProcessRefreshKind::nothing()
+        .without_tasks()
         .with_cpu()
         .with_memory()
         .with_user(UpdateKind::OnlyIfNotSet)
@@ -430,8 +432,6 @@ fn local_snapshot(sys: &System, users: &Users) -> Snapshot {
     let procs = sys
         .processes()
         .values()
-        // Linux lists the threads of a process as entries too
-        .filter(|p| p.thread_kind() != Some(ThreadKind::Userland))
         .map(|p| Proc {
             pid: p.pid().as_u32(),
             name: p.name().to_string_lossy().into_owned(),
@@ -757,6 +757,22 @@ mod tests {
         sample, sort,
     };
     use std::time::{Duration, Instant};
+
+    /// Threads are no processes: the list holds this process once and none of its threads.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn local_sample_lists_no_threads() {
+        let tid = std::thread::spawn(|| {
+            let me = std::fs::read_link("/proc/thread-self").unwrap();
+            let sampler = sample(None, INTERVAL);
+            let snap = sampler.rx.recv().unwrap().unwrap();
+            let tid: u32 = me.file_name().unwrap().to_str().unwrap().parse().unwrap();
+            (tid, snap)
+        });
+        let (tid, snap) = tid.join().unwrap();
+        assert!(snap.procs.iter().any(|p| p.pid == std::process::id()));
+        assert!(!snap.procs.iter().any(|p| p.pid == tid));
+    }
 
     fn p(pid: u32, name: &str, cpu: f32, mem: u64) -> super::Proc {
         super::Proc {

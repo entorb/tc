@@ -409,7 +409,7 @@ fn quick_search_up_down_jump_between_matches() {
     assert!(matches!(&app.mode, Mode::Search(t) if t == "a_"));
 }
 
-/// Idle panels redraw once a second only; a running worker is polled fast.
+/// Idle panels redraw once a second, a finished tool screen rarely; a running worker is polled fast.
 #[test]
 fn idle_app_ticks_once_a_second() {
     let dir = tempfile::tempdir().unwrap();
@@ -418,4 +418,11 @@ fn idle_app_ticks_once_a_second() {
     assert_eq!(app.tick_interval(), std::time::Duration::from_secs(1));
     with(&mut app, KeyCode::Char('p'), KeyModifiers::CONTROL);
     assert_eq!(app.tick_interval(), std::time::Duration::from_millis(100));
+    key(&mut app, KeyCode::Esc);
+    with(&mut app, KeyCode::Char(' '), KeyModifiers::CONTROL);
+    assert_eq!(app.tick_interval(), std::time::Duration::from_millis(100));
+    while matches!(&app.mode, Mode::Ncdu(s) if s.scanning()) {
+        app.tick();
+    }
+    assert_eq!(app.tick_interval(), std::time::Duration::from_secs(60));
 }

@@ -189,11 +189,12 @@ fn ncdu_chart(ui: &mut Ui, st: &mut Ncdu) -> Option<(usize, bool)> {
 /// Tiles as one mesh (outline quad, fill quad inset by 1 px), rebuilt only when the tiles or
 /// the area changed: re-tessellating thousands of stroked rects every frame costs a CPU core.
 fn tiles_mesh(ctx: &egui::Context, rect: Rect, tiles: &[Tile]) -> Arc<Mesh> {
-    type Cached = (Rect, Vec<Tile>, Arc<Mesh>);
+    // `Arc`: `get_temp` clones what it returns, every frame
+    type Cached = (Rect, Arc<[Tile]>, Arc<Mesh>);
     let id = egui::Id::unique("ncdu-treemap-mesh");
     if let Some(mesh) = ctx.data(|d| {
         d.get_temp::<Cached>(id)
-            .filter(|(r, t, _)| *r == rect && t.as_slice() == tiles)
+            .filter(|(r, t, _)| *r == rect && **t == *tiles)
             .map(|c| c.2)
     }) {
         return mesh;
@@ -212,7 +213,7 @@ fn tiles_mesh(ctx: &egui::Context, rect: Rect, tiles: &[Tile]) -> Arc<Mesh> {
         }
     }
     let mesh = Arc::new(mesh);
-    ctx.data_mut(|d| d.insert_temp::<Cached>(id, (rect, tiles.to_vec(), mesh.clone())));
+    ctx.data_mut(|d| d.insert_temp::<Cached>(id, (rect, tiles.into(), mesh.clone())));
     mesh
 }
 

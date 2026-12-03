@@ -5,7 +5,7 @@ use crate::app::{FormRow, edit_key};
 use crate::{KeyCode, KeyEvent, KeyModifiers};
 use std::sync::Arc;
 use std::thread;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 use tc_core::cmdline::LineEdit;
 use tc_core::top::{self, Criteria, History, Proc, ProcSort, Sampler, Snapshot};
 use tc_core::vfs::Remote;
@@ -64,6 +64,8 @@ pub struct Top {
     /// Interval being typed (`s`), in seconds.
     pub every_edit: Option<LineEdit>,
     pub snap: Snapshot,
+    /// Arrival of `snap`; `None` while a first or an asked-for snapshot is on its way.
+    got: Option<Instant>,
     /// Chart values since the monitor opened.
     pub hist: History,
     /// One chart per core shown (F2, click on the CPU chart).
@@ -101,6 +103,7 @@ impl Top {
             every_edit: None,
             remote,
             snap: Snapshot::default(),
+            got: None,
             hist: History::default(),
             cores: false,
             mem_groups: None,
@@ -154,6 +157,20 @@ impl Top {
         self.sel = self.sel.min(self.rows.len().saturating_sub(1));
     }
 
+    /// Time until a frame should look for the next snapshot: short while one is expected.
+    pub(in crate::app) fn next_sample(&self) -> Duration {
+        self.got.map_or(Duration::from_millis(100), |t| {
+            let due = self.every.saturating_sub(t.elapsed());
+            due.max(Duration::from_millis(250))
+        })
+    }
+
+    /// Sample now, at the current interval.
+    fn resample(&mut self) {
+        self.got = None;
+        self.sampler.set_interval(self.every);
+    }
+
     /// Takes the newest snapshot and a finished kill; `Some(error)` when sampling failed.
     pub(in crate::app) fn tick(&mut self) -> Option<String> {
         let mut new = None;
@@ -169,6 +186,7 @@ impl Top {
         }
         if let Some(s) = new {
             self.snap = s;
+            self.got = Some(Instant::now());
             self.refresh();
         }
         if self
@@ -220,9 +238,9 @@ impl Top {
         match key.code {
             // sample now: the next snapshot comes right away
             KeyCode::Char('r') if key.modifiers.contains(KeyModifiers::CONTROL) => {
-                self.sampler.set_interval(self.every);
+                self.resample();
             }
-            KeyCode::F(5) => self.sampler.set_interval(self.every),
+            KeyCode::F(5) => self.resample(),
             KeyCode::F(2) => self.cores = !self.cores,
             KeyCode::F(3) => {
                 self.mem_groups = self.mem_groups.is_none().then(Vec::new);
@@ -308,7 +326,7 @@ impl Top {
             KeyCode::Enter => match l.text.trim().replace(',', ".").parse::<f64>() {
                 Ok(secs) if (0.5..=3600.0).contains(&secs) => {
                     self.every = Duration::from_secs_f64(secs);
-                    self.sampler.set_interval(self.every);
+                    self.resample();
                 }
                 _ => self.status = "update interval: 0.5 to 3600 seconds".into(),
             },
@@ -489,6 +507,26 @@ mod tests {
         assert!(top(&app).cores);
         key(&mut app, KeyCode::F(2));
         assert!(!top(&app).cores);
+    }
+
+    /// Frames are rare between snapshots, also when the filter matches nothing.
+    #[test]
+    fn frames_follow_the_snapshot_interval() {
+        use std::time::Duration;
+        let dir = tempfile::tempdir().unwrap();
+        let mut app = two_panels(dir.path(), dir.path());
+        with(&mut app, KeyCode::Char('p'), KeyModifiers::CONTROL);
+        assert_eq!(app.tick_interval(), Duration::from_millis(100));
+        top_wait(&mut app);
+        let Mode::Top(p) = &mut app.mode else {
+            panic!()
+        };
+        p.crit.min_mem = u64::MAX;
+        p.refresh();
+        assert!(p.rows.is_empty());
+        assert!(app.tick_interval() > Duration::from_secs(1));
+        key(&mut app, KeyCode::F(5));
+        assert_eq!(app.tick_interval(), Duration::from_millis(100));
     }
 
     /// `i`: info popup of the selected process, closed by i, Esc, F10; other keys wait.

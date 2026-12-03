@@ -103,7 +103,7 @@ impl Editor {
     pub fn in_fence(&self, line: usize) -> bool {
         let fences = self.rope.lines().take(line);
         fences
-            .filter(|l| crate::syntax::is_fence(&l.chars().take(80).collect::<String>()))
+            .filter(|l| crate::syntax::is_fence_chars(l.chars().take(80)))
             .count()
             % 2
             == 1
