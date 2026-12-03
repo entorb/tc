@@ -8,7 +8,7 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::mpsc::{self, TryRecvError};
 use std::thread;
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 use crate::{KeyCode, KeyEvent, KeyModifiers};
 use regex::Regex;
@@ -404,6 +404,28 @@ impl App {
             || matches!(&self.mode, Mode::Sync(s) if s.idle())
             || matches!(self.mode, Mode::Edit { error: None, .. });
         screen && self.input.is_none()
+    }
+
+    /// Longest wait until the next [`App::tick`] without input: short while a worker reports
+    /// progress or a result, else the once-a-second disk watch (every frame costs CPU).
+    pub fn tick_interval(&self) -> Duration {
+        let mut panels = self.panels.iter().chain(self.tabs.iter().flatten());
+        let working = match &self.mode {
+            Mode::Work(_) | Mode::Xfer(_) | Mode::Connecting(_) => true,
+            Mode::ConnPick(p) => p.rows.is_none(),
+            Mode::Found(f) => f.running,
+            Mode::Sync(s) => s.comparing(),
+            Mode::Ncdu(s) => s.scanning() || s.deleting.is_some(),
+            // the first snapshot and a kill result at once, later snapshots are seconds apart
+            Mode::Top(p) if p.rows.is_empty() || p.kill.is_some() => true,
+            Mode::Top(_) => return Duration::from_millis(500),
+            _ => false,
+        };
+        if working || self.dir_job.is_some() || panels.any(|p| p.loading().is_some()) {
+            Duration::from_millis(100)
+        } else {
+            Duration::from_secs(1)
+        }
     }
 
     pub fn on_key(&mut self, key: KeyEvent) {

@@ -9,13 +9,17 @@ mod keys;
 use std::fs::File;
 use std::io::Write;
 use std::process::{Child, Stdio};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use anyhow::Context;
 use eframe::egui::{self, ViewportCommand};
 use tc_core::panel::Panel;
 use tc_core::view::Viewer;
 use tc_gui::app::{App, Mode};
+
+/// Shortest time between two frames on Windows, where vsync is off: some OpenGL drivers
+/// busy-wait for it (a full core while the mouse moves).
+const FRAME: Duration = Duration::from_millis(16);
 
 /// Wheel distance (points) of one 3-line scroll step in viewer and editor.
 const WHEEL_STEP: f32 = 40.0;
@@ -24,6 +28,8 @@ struct Gui {
     app: App,
     look: draw::Look,
     wheel: f32,
+    /// Start of the last frame.
+    drawn: Instant,
     /// Running `:` command: process, its command text and the file collecting its output.
     running: Option<(Child, String, tempfile::NamedTempFile)>,
     /// Output file of the last command, kept while the viewer may show it.
@@ -46,7 +52,7 @@ fn main() -> anyhow::Result<()> {
         Some(version) => format!("Torben's Commander {version}"),
         None => "Torben's Commander".to_owned(),
     };
-    let options = eframe::NativeOptions {
+    let mut options = eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default()
             .with_title(title)
             .with_inner_size([1280.0, 800.0])
@@ -55,10 +61,12 @@ fn main() -> anyhow::Result<()> {
         clipboard_shortcuts: false,
         ..Default::default()
     };
+    options.glow_options.vsync = !cfg!(windows);
     let gui = Gui {
         app,
         look: draw::Look::default(),
         wheel: 0.0,
+        drawn: Instant::now(),
         running: None,
         output: None,
     };
@@ -77,6 +85,10 @@ fn main() -> anyhow::Result<()> {
 
 impl eframe::App for Gui {
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
+        if cfg!(windows) {
+            std::thread::sleep(FRAME.saturating_sub(self.drawn.elapsed()));
+            self.drawn = Instant::now();
+        }
         let ctx = ui.ctx().clone();
         self.input(&ctx);
         self.app.tick();
@@ -95,7 +107,12 @@ impl eframe::App for Gui {
             ctx.send_viewport_cmd(ViewportCommand::Close);
         }
         // worker results (copy progress, find, Dir Size, dir loads) show up without input
-        ctx.request_repaint_after(Duration::from_millis(100));
+        let command = if self.running.is_some() {
+            Duration::from_millis(100)
+        } else {
+            Duration::MAX
+        };
+        ctx.request_repaint_after(self.app.tick_interval().min(command));
     }
 
     /// Also runs when the window is closed, not only on F10.

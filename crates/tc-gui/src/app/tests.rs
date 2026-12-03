@@ -408,3 +408,14 @@ fn quick_search_up_down_jump_between_matches() {
     assert_eq!(app.panels[0].current().unwrap().name, "a_b");
     assert!(matches!(&app.mode, Mode::Search(t) if t == "a_"));
 }
+
+/// Idle panels redraw once a second only; a running worker is polled fast.
+#[test]
+fn idle_app_ticks_once_a_second() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut app = two_panels(dir.path(), dir.path());
+    settle(&mut app);
+    assert_eq!(app.tick_interval(), std::time::Duration::from_secs(1));
+    with(&mut app, KeyCode::Char('p'), KeyModifiers::CONTROL);
+    assert_eq!(app.tick_interval(), std::time::Duration::from_millis(100));
+}
