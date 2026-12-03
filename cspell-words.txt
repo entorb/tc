@@ -59,6 +59,7 @@ fkey
 flate
 fokus
 frecency
+getconf
 gitignoreed
 harmonisations
 hkcu
@@ -78,6 +79,7 @@ kthread
 lchown
 libgl
 libxkbcommon
+llvmpipe
 loadavg
 lzma
 memchr
@@ -137,6 +139,7 @@ rescans
 respecrive
 restat
 retr
+rgba
 ropey
 rposition
 rsplit
@@ -184,6 +187,7 @@ venv
 virt
 vline
 vsftpd
+vsync
 webpki
 wijk
 windowfocus

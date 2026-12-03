@@ -122,7 +122,8 @@ Adding features of
 
 - Plain text in `$XDG_CONFIG_HOME/tc/` (`~/.config/tc/`, `%APPDATA%\tc\`)
 - `F9` → Tools → Delete config files removes them.
-- Crash reports: panics (message, stack trace, OS, tc version) go to Sentry via the update check proxy; no host name, IP or home path
+- `F9` → Tools → Project on GitHub opens the repository in the browser.
+- Crash and error reports: panics (message, stack trace, OS, tc version) and error popups (text, code location) go to Sentry via the update check proxy; no host name, IP or home path; in error popups paths, file names, servers and quoted text are masked by pattern (a bare name can slip through); no off switch
 
 ### Planned Features
 
