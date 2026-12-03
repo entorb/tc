@@ -1308,7 +1308,9 @@ impl App {
         self.watch_tick();
         // dialogs keep a pending listing waiting so its error cannot replace them
         if matches!(self.mode, Mode::Normal) {
-            for p in &mut self.panels {
+            // hidden tabs too: a disconnect drops the session only once its listing is applied
+            let tabs = self.tabs.iter_mut().flatten();
+            for p in self.panels.iter_mut().chain(tabs) {
                 if let Some(Err(e)) = p.poll() {
                     self.mode = Mode::Message(e.to_string());
                 }

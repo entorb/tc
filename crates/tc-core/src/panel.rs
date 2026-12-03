@@ -686,12 +686,18 @@ mod tests {
         );
     }
 
-    fn settle(p: &mut Panel) {
+    /// Wait for the background listing (fast on a dev box, may exceed `LOAD_WAIT` in CI); its error.
+    pub(super) fn loaded(p: &mut Panel) -> Result<()> {
         while p.loading().is_some() {
             if let Some(r) = p.wait(Duration::from_secs(5)) {
-                r.unwrap();
+                r?;
             }
         }
+        Ok(())
+    }
+
+    pub(super) fn settle(p: &mut Panel) {
+        loaded(p).unwrap();
     }
 
     #[test]
@@ -713,7 +719,8 @@ mod tests {
         assert_eq!(p.title(), "mem:///d");
         p.set_cursor(1);
         assert_eq!(p.targets(), [PathBuf::from("/d/f")]);
-        let dup = p.duplicate().unwrap();
+        let mut dup = p.duplicate().unwrap();
+        settle(&mut dup);
         assert!(dup.remote().is_some());
         p.parent().unwrap();
         settle(&mut p);
@@ -730,28 +737,31 @@ mod tests {
         let b = a.join("b");
         fs::create_dir_all(&b).unwrap();
         let mut p = Panel::open(tmp.path()).unwrap();
-        p.go(a.clone()).unwrap();
-        p.go(a.clone()).unwrap(); // consecutive duplicate
-        p.go(b.clone()).unwrap();
+        let go = |p: &mut Panel, d: &Path| {
+            p.go(d.to_owned()).unwrap();
+            settle(p);
+        };
+        let step = |p: &mut Panel, n| {
+            p.history_step(n).unwrap();
+            settle(p);
+        };
+        go(&mut p, &a);
+        go(&mut p, &a); // consecutive duplicate
+        go(&mut p, &b);
         assert_eq!(p.history.len(), 3);
-        p.history_step(-1).unwrap();
+        step(&mut p, -1);
         assert_eq!(p.path(), a);
-        p.history_step(-1).unwrap();
-        p.history_step(-1).unwrap(); // at start: no-op
+        step(&mut p, -1);
+        step(&mut p, -1); // at start: no-op
         assert_eq!(p.path(), std::path::absolute(tmp.path()).unwrap());
-        p.history_step(1).unwrap();
+        step(&mut p, 1);
         assert_eq!(p.path(), a);
-        p.go(tmp.path().to_owned()).unwrap(); // drops forward entries
+        go(&mut p, tmp.path()); // drops forward entries
         assert_eq!(p.history.len(), 3);
-        p.history_step(1).unwrap();
+        step(&mut p, 1);
         assert_eq!(p.path(), tmp.path());
         for i in 0..HISTORY_MAX + 5 {
-            p.go(if i % 2 == 0 {
-                a.clone()
-            } else {
-                tmp.path().to_owned()
-            })
-            .unwrap();
+            go(&mut p, if i % 2 == 0 { &a } else { tmp.path() });
         }
         assert_eq!(p.history.len(), HISTORY_MAX);
     }
@@ -781,8 +791,10 @@ mod tests {
         let mut p = Panel::open(tmp.path()).unwrap();
         p.move_cursor(2);
         assert!(p.enter().unwrap());
+        settle(&mut p);
         assert!(p.path().ends_with("b"));
         assert!(p.enter().unwrap()); // ".."
+        settle(&mut p);
         assert_eq!(p.current().unwrap().name, "b");
     }
 
@@ -805,7 +817,7 @@ mod tests {
         let mut p = Panel::open(tmp.path()).unwrap();
         p.move_cursor(1);
         fs::remove_dir(tmp.path().join("gone")).unwrap();
-        assert!(p.enter().is_err());
+        assert!(p.enter().and_then(|_| loaded(&mut p)).is_err());
         assert_eq!(p.path(), std::path::absolute(tmp.path()).unwrap());
     }
 
@@ -829,6 +841,7 @@ mod tests {
         assert_eq!(p.current().unwrap().name, "grape");
         fs::write(tmp.path().join("cap"), "").unwrap();
         p.reload().unwrap(); // filter survives reload
+        settle(&mut p);
         assert_eq!(names(&p), ["..", "apple", "cap", "grape"]);
         p.apply_filter(EntryFilter::default());
         assert_eq!(p.entries().len(), 5);
@@ -857,6 +870,7 @@ mod tests {
         assert_eq!(p.targets(), std::slice::from_ref(&a)); // selection kept
         assert_eq!(p.entries().len(), 1);
         p.parent().unwrap();
+        settle(&mut p);
         assert!(!p.is_virtual() && p.entries().len() == 2); // "..", a
     }
 
@@ -887,6 +901,7 @@ mod tests {
         assert_eq!(p.current().unwrap().name, "e");
         p.parent().unwrap();
         p.parent().unwrap(); // root of archive: back to the directory
+        settle(&mut p);
         assert!(p.archive().is_none());
         assert_eq!(p.current().unwrap().name, "a.zip");
         assert_eq!(p.path(), std::path::absolute(tmp.path()).unwrap());
@@ -948,6 +963,7 @@ mod tests {
         p.set_sort(SortKey::Ext); // reversed, dirs stay first and ascending
         assert_eq!(names(&p), ["..", "y.zip", "z", "b.txt", "a.rs"]);
         p.reload().unwrap(); // sort survives re-read
+        settle(&mut p);
         assert_eq!(names(&p), ["..", "y.zip", "z", "b.txt", "a.rs"]);
     }
 
@@ -973,6 +989,7 @@ mod tests {
         p.set_dir_size("d".into(), 10);
         assert_eq!(p.selection_info(), (2, 13));
         p.reload().unwrap(); // stale after a re-read
+        settle(&mut p);
         assert_eq!(p.selection_info(), (2, 3));
     }
 }

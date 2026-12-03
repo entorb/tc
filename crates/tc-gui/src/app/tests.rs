@@ -48,14 +48,17 @@ fn left_right_navigate_dirs_only() {
     key(&mut app, KeyCode::Down); // "d"
     assert_eq!(name(&app), Some("d".into()));
     key(&mut app, KeyCode::Right);
+    settle(&mut app);
     assert_eq!(app.panels[0].path(), dir.path().join("d"));
     key(&mut app, KeyCode::Left);
+    settle(&mut app);
     assert_eq!(
         (app.panels[0].path(), name(&app)),
         (dir.path(), Some("d".into()))
     );
     key(&mut app, KeyCode::Down); // "f"
     key(&mut app, KeyCode::Right);
+    settle(&mut app);
     assert_eq!(app.panels[0].path(), dir.path());
     assert!(matches!(app.mode, Mode::Normal));
 }
@@ -78,12 +81,13 @@ fn prompt_edits_at_cursor_and_rename_in_place() {
     key(&mut app, KeyCode::Left);
     key(&mut app, KeyCode::Char('b'));
     key(&mut app, KeyCode::Enter);
+    settle(&mut app);
     assert!(dir.path().join("abc").is_dir());
     key(&mut app, KeyCode::Down);
     with(&mut app, KeyCode::F(6), KeyModifiers::SHIFT);
     with(&mut app, KeyCode::Char('u'), KeyModifiers::CONTROL);
     type_text(&mut app, "xyz");
-    wait(&mut app);
+    settle(&mut app);
     assert!(dir.path().join("xyz").is_dir() && !dir.path().join("abc").exists());
 }
 
@@ -188,9 +192,15 @@ fn command_line_runs_only_on_enter() {
     assert!(app.run.is_none());
 }
 
+/// Finish workers and panel listings (a listing can outlast the 50 ms `LOAD_WAIT` on slow CI).
+/// Stops at a dialog: `tick` polls panels only in Normal mode.
 pub(super) fn settle(app: &mut App) {
     wait(app);
-    while app.panels.iter().any(|p| p.loading().is_some()) {
+    let loading = |app: &App| {
+        let tabs = app.tabs.iter().flatten();
+        app.panels.iter().chain(tabs).any(|p| p.loading().is_some())
+    };
+    while matches!(app.mode, Mode::Normal) && loading(app) {
         app.tick();
         std::thread::sleep(std::time::Duration::from_millis(1));
     }
@@ -274,9 +284,11 @@ fn sync_browsing_follows_enter_and_parent_and_stops_when_missing() {
     assert!(app.sync_browse);
     key(&mut app, KeyCode::Down); // "a" (after "..")
     key(&mut app, KeyCode::Enter);
+    settle(&mut app);
     assert_eq!(app.panels[0].path(), l.path().join("a"));
     assert_eq!(app.panels[1].path(), r.path().join("a"));
     key(&mut app, KeyCode::Backspace);
+    settle(&mut app);
     assert_eq!(app.panels[0].path(), l.path());
     assert_eq!(app.panels[1].path(), r.path());
     // "only" is missing on the right: left goes, sync turns off
@@ -284,9 +296,11 @@ fn sync_browsing_follows_enter_and_parent_and_stops_when_missing() {
     key(&mut app, KeyCode::Down);
     assert_eq!(app.panels[0].current().unwrap().name, "only");
     key(&mut app, KeyCode::Enter);
+    assert!(!app.sync_browse && matches!(app.mode, Mode::Message(_)));
+    key(&mut app, KeyCode::Esc);
+    settle(&mut app);
     assert_eq!(app.panels[0].path(), l.path().join("only"));
     assert_eq!(app.panels[1].path(), r.path());
-    assert!(!app.sync_browse && matches!(app.mode, Mode::Message(_)));
 }
 
 #[test]

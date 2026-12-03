@@ -190,6 +190,7 @@ mod tests {
         assert_eq!((p.path(), p.loading()), (sub.as_path(), None));
         assert_eq!(p.current().unwrap().name, "f");
         p.history_step(-1).unwrap();
+        crate::panel::tests::settle(&mut p);
         assert_eq!(p.path(), tmp.path()); // visit was recorded
     }
 

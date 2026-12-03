@@ -159,7 +159,7 @@ mod tests {
 
     use tc_core::panel::Panel;
 
-    use super::super::tests::{key, two_panels, type_keys, with};
+    use super::super::tests::{key, settle, two_panels, type_keys, with};
     use tc_core::hotlist;
 
     #[test]
@@ -176,6 +176,7 @@ mod tests {
         key(&mut app, KeyCode::Enter);
         key(&mut app, KeyCode::Down);
         key(&mut app, KeyCode::Enter);
+        settle(&mut app);
         assert_eq!(app.panels[app.active].path(), b);
     }
 
@@ -232,13 +233,16 @@ mod tests {
         key(&mut app, KeyCode::Tab);
         ctrl(&mut app, 'd');
         key(&mut app, KeyCode::Enter);
+        settle(&mut app);
         assert_eq!(app.panels[1].path(), sub);
         app.on_key(KeyEvent::new(KeyCode::Left, KeyModifiers::ALT));
+        settle(&mut app);
         assert_eq!(app.panels[1].path(), tmp.path());
         // vanished dir: error popup, panel unchanged
         std::fs::remove_dir(&sub).unwrap();
         ctrl(&mut app, 'd');
         key(&mut app, KeyCode::Enter);
+        settle(&mut app);
         assert!(matches!(app.mode, Mode::Message(_)));
         assert_eq!(app.panels[1].path(), tmp.path());
         key(&mut app, KeyCode::Esc);

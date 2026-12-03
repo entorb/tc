@@ -565,7 +565,7 @@ mod tests {
 
     use crate::{KeyCode, KeyModifiers};
 
-    use crate::app::tests::{key, two_panels, type_keys, wait, with};
+    use crate::app::tests::{key, settle, two_panels, type_keys, wait, with};
 
     #[test]
     fn f2_renames_one_or_multi_renames_several() {
@@ -754,7 +754,7 @@ mod tests {
         open(&mut app);
         app.on_paste("x\ny\n".into());
         key(&mut app, KeyCode::Enter);
-        wait(&mut app);
+        settle(&mut app);
         assert!(dir.path().join("x").exists());
         // an unrelated transfer keeps the undo memory
         key(&mut app, KeyCode::Down);

@@ -253,6 +253,7 @@ mod tests {
         assert_eq!(p.targets(), [p.path().join("a"), p.path().join("b")]);
         fs::remove_file(tmp.path().join("a")).unwrap();
         p.reload().unwrap();
+        crate::panel::tests::settle(&mut p);
         assert_eq!(p.targets(), [p.path().join("b")]);
     }
 

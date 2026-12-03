@@ -722,6 +722,7 @@ mod tests {
         assert_eq!(app.panels[0].targets(), [dir.path().join("a.txt")]);
         key(&mut app, KeyCode::Down);
         key(&mut app, KeyCode::Esc); // back to the directory
+        settle(&mut app);
         assert!(!app.panels[0].is_virtual());
         // Esc cancels a running search, a second Esc closes
         find_in_form(&mut app, "", None);

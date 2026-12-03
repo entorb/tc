@@ -264,9 +264,12 @@ mod tests {
         with(&mut app, KeyCode::Char('t'), ctrl);
         assert_eq!((app.tabs[0].len(), app.tab[0]), (1, 1));
         app.go(0, sub.clone());
+        settle(&mut app);
         with(&mut app, KeyCode::PageDown, ctrl);
+        settle(&mut app);
         assert_eq!((app.panels[0].path(), app.tab[0]), (dir.path(), 0));
         with(&mut app, KeyCode::PageUp, ctrl);
+        settle(&mut app);
         assert_eq!((app.panels[0].path(), app.tab[0]), (sub.as_path(), 1));
         with(&mut app, KeyCode::Char('u'), ctrl);
         assert_eq!(
@@ -275,17 +278,24 @@ mod tests {
         );
         key(&mut app, KeyCode::Tab);
         with(&mut app, KeyCode::Char('w'), ctrl);
+        settle(&mut app);
         assert_eq!((app.panels[1].path(), app.tab[1]), (dir.path(), 0));
         assert!(app.tabs[1].is_empty());
         with(&mut app, KeyCode::Char('w'), ctrl); // last tab stays
+        settle(&mut app);
         assert_eq!(app.panels[1].path(), dir.path());
         app.go(0, sub.clone());
+        settle(&mut app);
         app.active = 0;
         with(&mut app, KeyCode::Char('t'), ctrl);
+        settle(&mut app);
         app.go(0, dir.path().to_owned());
+        settle(&mut app);
         app.close_tab(0, 0); // the first tab, while the second is shown
+        settle(&mut app);
         assert_eq!((app.panels[0].path(), app.tabs[0].len()), (dir.path(), 0));
         app.close_tab(0, 0); // last one stays
+        settle(&mut app);
         assert_eq!(app.panels[0].path(), dir.path());
     }
 
@@ -295,11 +305,13 @@ mod tests {
         std::fs::write(l.path().join(".h"), "").unwrap();
         let mut app = two_panels(l.path(), r.path());
         with(&mut app, KeyCode::Char('u'), KeyModifiers::CONTROL);
+        settle(&mut app);
         assert_eq!(app.panels[0].path(), r.path());
         with(&mut app, KeyCode::Char('='), KeyModifiers::ALT); // right gets left's dir
+        settle(&mut app);
         assert_eq!(app.panels[1].path(), r.path());
         with(&mut app, KeyCode::Char('\\'), KeyModifiers::CONTROL);
-        settle(&mut app); // listing may take over the 50 ms wait on a loaded machine
+        settle(&mut app);
         assert!(app.panels[0].path().parent().is_none());
         app.sort_by(1, SortKey::Size); // click on the size column title
         assert_eq!(app.panels[1].sort().0, SortKey::Size);
@@ -353,6 +365,7 @@ mod tests {
         assert_eq!(app.panels[1].targets().len(), 4);
         let before = app.panels[1].path().to_path_buf();
         app.click_entry(1, 0, none, true); // double click on "..": enters the parent
+        settle(&mut app);
         assert_ne!(app.panels[1].path(), before);
     }
 

@@ -194,12 +194,13 @@ mod tests {
     use std::ffi::OsString;
     use std::fs;
     use std::path::{Path, PathBuf};
-    use std::time::{Duration, SystemTime};
+    use std::time::{Duration, UNIX_EPOCH};
 
     fn put(p: &Path, text: &str, age: u64) {
         fs::create_dir_all(p.parent().unwrap()).unwrap();
         fs::write(p, text).unwrap();
-        let t = SystemTime::now() - Duration::from_secs(age);
+        // fixed base: per-file `now()` can cross a second, so equal ages would differ
+        let t = UNIX_EPOCH + Duration::from_secs(1_700_000_000 - age);
         fs::File::options()
             .write(true)
             .open(p)

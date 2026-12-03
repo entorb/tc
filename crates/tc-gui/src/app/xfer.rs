@@ -773,6 +773,7 @@ mod tests {
             key(&mut app, KeyCode::Char(c));
         }
         key(&mut app, KeyCode::Enter);
+        settle(&mut app);
         assert!(left.path().join("new").is_dir());
         assert_eq!(app.panels[0].current().unwrap().name, "..");
         key(&mut app, KeyCode::Down);

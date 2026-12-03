@@ -76,7 +76,7 @@ impl App {
 #[cfg(test)]
 mod tests {
     use super::super::Mode;
-    use super::super::tests::{key, two_panels, type_keys, with};
+    use super::super::tests::{key, settle, two_panels, type_keys, with};
     use crate::{KeyCode, KeyModifiers};
     use tc_core::popular;
 
@@ -104,6 +104,7 @@ mod tests {
         type_keys(&mut app, "ALPH");
         key(&mut app, KeyCode::Enter);
         key(&mut app, KeyCode::Enter);
+        settle(&mut app);
         assert_eq!(app.panels[0].path(), a);
         with(&mut app, KeyCode::Char('z'), KeyModifiers::CONTROL);
         key(&mut app, KeyCode::Delete);
