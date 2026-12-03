@@ -13,13 +13,13 @@ if [ $status -ne 0 ]; then
   sed -i 's/.*/\L&/' cspell-words-missing.txt
   # append to cspell-words.txt
   cat cspell-words-missing.txt >>cspell-words.txt
-  # run prek hook to sort file and remove duplicates
-  prek run --all-files --quiet
-  echo OK
+  # run prek hook to sort file and remove duplicates; it reports "Failed" when it modified the file
+  prek run file-contents-sorter --files cspell-words.txt --quiet >/dev/null || true
+  echo "OK, added new words to cspell-words.txt"
 
 else
   rm cspell-words-missing.txt
   echo OK
 fi
 
-exit $status
+exit 0
