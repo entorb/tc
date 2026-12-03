@@ -21,6 +21,10 @@ use tc_gui::app::{App, Mode, report};
 /// busy-wait for it (a full core while the mouse moves).
 const FRAME: Duration = Duration::from_millis(16);
 
+/// Shortest time before a frame that only follows the mouse: egui redraws the whole window on
+/// every pointer move and eframe offers no way to skip it.
+const MOUSE_FRAME: Duration = Duration::from_millis(33);
+
 /// Wheel distance (points) of one 3-line scroll step in viewer and editor.
 const WHEEL_STEP: f32 = 40.0;
 
@@ -87,12 +91,33 @@ fn run() -> anyhow::Result<()> {
     .map_err(|e| anyhow::anyhow!("{e}"))
 }
 
+/// Time that must separate the frame with `events` from the one before; `held`: a mouse button
+/// is down (drags stay smooth).
+fn frame_gap(events: &[egui::Event], held: bool) -> Duration {
+    let hover = !held
+        && !events.is_empty()
+        && events
+            .iter()
+            .all(|e| matches!(e, egui::Event::PointerMoved(_) | egui::Event::MouseMoved(_)));
+    if hover {
+        MOUSE_FRAME
+    } else if cfg!(windows) {
+        FRAME
+    } else {
+        Duration::ZERO
+    }
+}
+
 impl eframe::App for Gui {
+    /// Runs before each frame: the place to hold it back.
+    fn raw_input_hook(&mut self, ctx: &egui::Context, input: &mut egui::RawInput) {
+        let held = ctx.input(|i| i.pointer.any_down());
+        let gap = frame_gap(&input.events, held);
+        std::thread::sleep(gap.saturating_sub(self.drawn.elapsed()));
+        self.drawn = Instant::now();
+    }
+
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
-        if cfg!(windows) {
-            std::thread::sleep(FRAME.saturating_sub(self.drawn.elapsed()));
-            self.drawn = Instant::now();
-        }
         let ctx = ui.ctx().clone();
         self.input(&ctx);
         self.app.tick();
@@ -266,5 +291,22 @@ fn floppy_icon() -> egui::IconData {
         rgba: icon::floppy_rgba(),
         width: icon::N,
         height: icon::N,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{Duration, MOUSE_FRAME, egui, frame_gap};
+
+    /// Only plain mouse movement is slowed down: keys, clicks, drags and worker frames are not.
+    #[test]
+    fn only_hover_frames_are_held_back() {
+        let moved = egui::Event::PointerMoved(egui::pos2(1.0, 2.0));
+        let hover = [moved.clone(), egui::Event::MouseMoved(egui::vec2(1.0, 0.0))];
+        assert_eq!(frame_gap(&hover, false), MOUSE_FRAME);
+        let short = Duration::from_millis(16);
+        assert!(frame_gap(&hover, true) <= short);
+        assert!(frame_gap(&[], false) <= short);
+        assert!(frame_gap(&[moved, egui::Event::Text("a".into())], false) <= short);
     }
 }
