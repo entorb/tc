@@ -1,6 +1,6 @@
 //! Synchronous browsing (Ctrl+K): entering a directory or going up in the active panel repeats it in the other.
 
-use super::{App, Mode, Panel};
+use super::{App, Mode, Panel, report};
 use std::ffi::OsString;
 
 /// One navigation step of the active panel, read before its (async) load replaces the data.
@@ -48,7 +48,13 @@ impl App {
                     if target.is_dir() {
                         o.cd(target).map_err(|e| e.to_string())
                     } else {
-                        Err(format!("no {} in the other panel", name.to_string_lossy()))
+                        // the name stays out of the report: a bare name gets through `mask`
+                        report("Sync browsing off: no such directory in the other panel");
+                        self.sync_browse = false;
+                        let name = name.to_string_lossy();
+                        let text = format!("Sync browsing off: no {name} in the other panel");
+                        self.mode = Mode::Message(text);
+                        return;
                     }
                 }
                 Step::Parent if o.path().parent().is_none() => {

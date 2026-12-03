@@ -48,9 +48,24 @@ fn mask(text: &str) -> String {
     lines.join("\n")
 }
 
+/// A path may hold `: ` itself: everything from its part on is masked, but an OS error tail.
 fn mask_line(line: &str) -> String {
-    let parts: Vec<_> = mask_quoted(line).split(": ").map(mask_part).collect();
-    parts.join(": ")
+    let quoted = mask_quoted(line);
+    let parts: Vec<&str> = quoted.split(": ").collect();
+    let end = parts
+        .iter()
+        .position(|p| p.contains(['/', '\\', '@']))
+        .map_or(parts.len(), |i| i + 1);
+    let mut out: Vec<String> = parts[..end].iter().map(|p| mask_part(p)).collect();
+    if let Some(tail) = parts[end..].last().filter(|t| is_os_error(t)) {
+        out.push(mask_part(tail));
+    }
+    out.join(": ")
+}
+
+/// `io::Error` text: "Permission denied (os error 13)".
+fn is_os_error(part: &str) -> bool {
+    part.ends_with(')') && part.contains("(os error ")
 }
 
 /// `"…"` and `` `…` ``, also `'…'` where the quote starts a word (not `can't`).
@@ -107,8 +122,18 @@ mod tests {
                 "/home/al/My Secret.txt: Permission denied (os error 13)",
                 "<path>: Permission denied (os error 13)",
             ),
-            (r"C:\Users\al\x y: denied", "<path>: denied"),
-            ("sftp://al@box/srv: timed out", "<path>: timed out"),
+            (r"C:\Users\al\x y: denied", "<path>"),
+            ("sftp://al@box/srv: timed out", "<path>"),
+            ("/tmp/Deal: Acquisition", "<path>"),
+            (
+                "/tmp/Deal: Acquisition: Permission denied (os error 13)",
+                "<path>: Permission denied (os error 13)",
+            ),
+            (
+                r"C:\Users\al\Deal: Acquisition\a: Access is denied. (os error 5)",
+                "<path>: Access is denied. (os error 5)",
+            ),
+            (r"C:\Users\al\Deal: Acquisition", "<path>"),
             ("connect al@box refused", "connect <path>"),
             ("Tax 2025.pdf: gone", "<name>: gone"),
             ("no route to 10.0.0.7 today", "<name> today"),
@@ -116,7 +141,7 @@ mod tests {
                 "name \"secret\" and 'x y' taken",
                 "name \"…\" and '…' taken",
             ),
-            ("can't read\n/a: no", "can't read\n<path>: no"),
+            ("can't read\n/a: no", "can't read\n<path>"),
             ("worker thread failed.", "worker thread failed."),
         ] {
             assert_eq!(mask(text), want, "{text}");
