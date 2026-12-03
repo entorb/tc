@@ -73,7 +73,7 @@ impl App {
     fn copy_here(&mut self) {
         let panel = &self.panels[self.active];
         if panel.archive().is_some() || panel.is_virtual() {
-            self.mode = Mode::Message("Shift+F5 copies inside a real directory only.".into());
+            self.mode = Mode::error("Shift+F5 copies inside a real directory only.".into());
             return;
         }
         match panel.targets().as_slice() {
@@ -83,7 +83,7 @@ impl App {
                 let text = LineEdit::from(name.into_owned());
                 self.mode = Mode::Transfer(Op::Copy, vec![one.clone()], text);
             }
-            _ => self.mode = Mode::Message("Shift+F5 copies one entry; F5 copies several.".into()),
+            _ => self.mode = Mode::error("Shift+F5 copies one entry; F5 copies several.".into()),
         }
     }
 
@@ -133,7 +133,7 @@ impl App {
                 self.active = to;
                 self.push_tab(to, p);
             }
-            Err(e) => self.mode = Mode::Message(e.to_string()),
+            Err(e) => self.mode = Mode::error(e.to_string()),
         }
     }
 }

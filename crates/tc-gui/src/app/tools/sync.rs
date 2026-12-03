@@ -151,7 +151,7 @@ impl App {
             .iter()
             .any(|p| p.archive().is_some() || p.is_virtual())
         {
-            self.mode = Mode::Message(
+            self.mode = Mode::error(
                 "Sync Dirs works on two directories, not in archives or found lists.".into(),
             );
             return;
@@ -248,8 +248,8 @@ impl App {
             }
             // nothing listed; F2 reloads
             Ok(Err(Error::Cancelled)) => {}
-            Ok(Err(e)) => self.mode = Mode::Message(format!("Sync Dirs: {e}")),
-            Err(_) => self.mode = Mode::Message("Sync Dirs: compare failed.".into()),
+            Ok(Err(e)) => self.mode = Mode::error(format!("Sync Dirs: {e}")),
+            Err(_) => self.mode = Mode::error("Sync Dirs: compare failed.".into()),
         }
     }
 }

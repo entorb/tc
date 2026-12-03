@@ -126,7 +126,7 @@ impl App {
     pub(super) fn props_open(&mut self) {
         let panel = &self.panels[self.active];
         if panel.remote().is_some() || panel.archive().is_some() {
-            self.mode = Mode::Message("Properties: local files only.".into());
+            self.mode = Mode::error("Properties: local files only.".into());
             return;
         }
         let entries = panel.target_entries();
@@ -137,7 +137,7 @@ impl App {
         let info = match props::info(&targets[0]) {
             Ok(i) => i,
             Err(e) => {
-                self.mode = Mode::Message(e.to_string());
+                self.mode = Mode::error(e.to_string());
                 return;
             }
         };

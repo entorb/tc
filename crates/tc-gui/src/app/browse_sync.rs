@@ -59,7 +59,7 @@ impl App {
         };
         if let Err(why) = res {
             self.sync_browse = false;
-            self.mode = Mode::Message(format!("Sync browsing off: {why}"));
+            self.mode = Mode::error(format!("Sync browsing off: {why}"));
         }
     }
 }

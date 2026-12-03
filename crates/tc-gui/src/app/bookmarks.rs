@@ -15,7 +15,7 @@ impl App {
     /// Bookmarks the active panel's directory; the row of the new or existing entry.
     pub(super) fn hotlist_add(&mut self) -> Option<usize> {
         if self.panels[self.active].remote().is_some() {
-            self.mode = Mode::Message(REMOTE.into());
+            self.mode = Mode::error(REMOTE.into());
             return None;
         }
         let path = self.panels[self.active].path().to_owned();
@@ -42,7 +42,7 @@ impl App {
         if let Some(file) = &self.hotlist_file
             && let Err(e) = hotlist::save_bookmarks(file, &self.hotlist)
         {
-            self.mode = Mode::Message(e.to_string());
+            self.mode = Mode::error(e.to_string());
         }
     }
 
@@ -79,7 +79,7 @@ impl App {
                 let panel = &mut self.panels[self.active];
                 let delta = (last - sel) as isize - panel.history().1 as isize;
                 if let Err(e) = panel.history_step(delta) {
-                    self.mode = Mode::Message(e.to_string());
+                    self.mode = Mode::error(e.to_string());
                 }
                 return;
             }
@@ -129,7 +129,7 @@ impl App {
             KeyCode::Enter if shown => {
                 let path = self.hotlist[sel].path.clone();
                 if let Err(e) = self.panels[self.active].go(path) {
-                    self.mode = Mode::Message(e.to_string());
+                    self.mode = Mode::error(e.to_string());
                 }
                 return;
             }

@@ -174,7 +174,7 @@ impl App {
             .or_else(|| hotlist::default_path()?.parent().map(Path::to_owned));
         self.mode = match dir {
             Some(dir) => Mode::ResetConfig(dir),
-            None => Mode::Message("No config directory (HOME / APPDATA not set).".into()),
+            None => Mode::error("No config directory (HOME / APPDATA not set).".into()),
         };
     }
 
@@ -185,18 +185,18 @@ impl App {
             KeyCode::Char('n' | 'N') | KeyCode::Esc => return,
             _ => return self.mode = Mode::ResetConfig(dir),
         }
-        self.mode = Mode::Message(match settings::remove_all(&dir) {
+        self.mode = match settings::remove_all(&dir) {
             Ok(n) => {
                 (self.hotlist_file, self.connections_file) = (None, None);
                 self.popular_file = None;
                 (self.history_file, self.config_dir) = (None, None);
-                format!(
+                Mode::Message(format!(
                     "Deleted {n} file(s) in {}. Nothing is saved until tc restarts.",
                     dir.display()
-                )
+                ))
             }
-            Err(e) => format!("Cannot delete config files: {e}"),
-        });
+            Err(e) => Mode::error(format!("Cannot delete config files: {e}")),
+        };
     }
 }
 

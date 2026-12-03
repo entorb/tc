@@ -15,7 +15,7 @@ use anyhow::Context;
 use eframe::egui::{self, ViewportCommand};
 use tc_core::panel::Panel;
 use tc_core::view::Viewer;
-use tc_gui::app::{App, Mode};
+use tc_gui::app::{App, Mode, report};
 
 /// Shortest time between two frames on Windows, where vsync is off: some OpenGL drivers
 /// busy-wait for it (a full core while the mouse moves).
@@ -43,6 +43,10 @@ fn system_text() -> Option<String> {
 
 fn main() -> anyhow::Result<()> {
     let _crash = crash::init();
+    run().inspect_err(|e| report(&format!("{e:#}")))
+}
+
+fn run() -> anyhow::Result<()> {
     let cwd = std::env::current_dir().context("cannot read current directory")?;
     let open = || Panel::open(&cwd).with_context(|| format!("cannot open {}", cwd.display()));
     let mut app = App::new(open()?, open()?);
@@ -213,7 +217,11 @@ impl Gui {
                 self.app.note = format!("running: {cmd}");
                 self.running = Some((child, cmd, out));
             }
-            Err(e) => self.app.mode = Mode::Message(format!("{cmd}: {e}")),
+            Err(e) => {
+                // the command line may hold passwords: report the error only
+                report(&format!("command: {e}"));
+                self.app.mode = Mode::Message(format!("{cmd}: {e}"));
+            }
         }
     }
 
@@ -244,7 +252,10 @@ impl Gui {
         self.app.note.clear();
         self.app.mode = match view {
             Ok(view) => Mode::View { title, view },
-            Err(e) => Mode::Message(format!("{title}: {e}")),
+            Err(e) => {
+                report(&format!("command output: {e}"));
+                Mode::Message(format!("{title}: {e}"))
+            }
         };
     }
 }

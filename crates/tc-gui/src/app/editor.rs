@@ -1,7 +1,7 @@
 //! Viewer (F3) and editor (F4): keys, find / replace / goto prompts, load and save.
 
 use super::widgets::step_key;
-use super::{App, Done, FormRow, Mode, edit_key};
+use super::{App, Done, FormRow, Mode, edit_key, reported};
 use crate::{KeyCode, KeyEvent, KeyModifiers};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64};
@@ -351,7 +351,7 @@ impl App {
         };
         self.mode = match result {
             Ok(()) => Mode::View { title, view },
-            Err(e) => Mode::Message(format!("{title}: {e}")),
+            Err(e) => Mode::error(format!("{title}: {e}")),
         };
     }
 
@@ -367,7 +367,7 @@ impl App {
                 if let (Some(n), Mode::View { view, .. }) = (line, &mut self.mode)
                     && let Err(e) = view.goto_line(n)
                 {
-                    self.mode = Mode::Message(e.to_string());
+                    self.mode = Mode::error(e.to_string());
                 }
             }
         }
@@ -498,7 +498,7 @@ impl App {
         match found {
             Ok(true) => {}
             Ok(false) => self.note = "not found".into(),
-            Err(e) => self.mode = Mode::Message(e.to_string()),
+            Err(e) => self.mode = Mode::error(e.to_string()),
         }
     }
 
@@ -550,7 +550,7 @@ impl App {
             if view.hex()
                 && let Err(e) = v.set_hex(true)
             {
-                self.mode = Mode::Message(e.to_string());
+                self.mode = Mode::error(e.to_string());
             }
         }
     }
@@ -647,7 +647,7 @@ impl App {
                     cmd.display()
                 ))
             }
-            Err(e) => self.mode = Mode::Message(format!("{}: {e}", cmd.display())),
+            Err(e) => self.mode = Mode::error(format!("{}: {e}", cmd.display())),
         }
     }
 
@@ -657,7 +657,7 @@ impl App {
                 title: path.display().to_string(),
                 view,
             },
-            Err(e) => Mode::Message(format!("{}: {e}", path.display())),
+            Err(e) => Mode::error(format!("{}: {e}", path.display())),
         };
     }
 
@@ -689,7 +689,7 @@ impl App {
                     false,
                 )
             }
-            Err(e) => self.mode = Mode::Message(e.to_string()),
+            Err(e) => self.mode = Mode::error(e.to_string()),
         }
     }
 
@@ -802,7 +802,7 @@ impl App {
             }
             Err(e) => Mode::Edit {
                 editor,
-                error: Some(e.to_string()),
+                error: Some(reported(e.to_string())),
             },
         };
     }
@@ -815,7 +815,7 @@ impl App {
         let error = result.err().filter(|e| !matches!(e, Error::Cancelled));
         self.mode = Mode::Edit {
             editor,
-            error: error.map(|e| e.to_string()),
+            error: error.map(|e| reported(e.to_string())),
         };
     }
 

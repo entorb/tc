@@ -1,6 +1,6 @@
 //! Copy, move, delete and Ctrl+C / Ctrl+X / Ctrl+V of files: workers, conflicts, progress.
 
-use super::{App, Done, Mode, Op, READ_ONLY, edit_key};
+use super::{App, Done, Mode, Op, READ_ONLY, edit_key, report};
 use crate::{KeyCode, KeyEvent};
 use std::borrow::Cow;
 use std::ffi::OsString;
@@ -310,7 +310,7 @@ impl App {
         if (in_archive(self.active) && op != Op::Copy)
             || (in_archive(1 - self.active) && !matches!(op, Op::Delete | Op::Wipe))
         {
-            self.mode = Mode::Message(READ_ONLY.into());
+            self.mode = Mode::error(READ_ONLY.into());
             return;
         }
         let targets = self.panels[self.active].targets();
@@ -422,7 +422,7 @@ impl App {
     pub(super) fn clip_files(&mut self, op: Op) {
         let panel = &self.panels[self.active];
         if panel.archive().is_some() {
-            self.mode = Mode::Message("Copy from an archive with F5 instead.".into());
+            self.mode = Mode::error("Copy from an archive with F5 instead.".into());
             return;
         }
         let paths = panel.targets();
@@ -469,12 +469,12 @@ impl App {
         self.last_host = host;
         let Some(clip) = host_clip.or_else(|| self.file_clip.clone()) else {
             self.mode =
-                Mode::Message("Nothing copied or cut yet: Ctrl+C or Ctrl+X on files first.".into());
+                Mode::error("Nothing copied or cut yet: Ctrl+C or Ctrl+X on files first.".into());
             return;
         };
         let active = &self.panels[self.active];
         if active.archive().is_some() {
-            self.mode = Mode::Message(READ_ONLY.into());
+            self.mode = Mode::error(READ_ONLY.into());
             return;
         }
         let dest = active.path().to_owned();
@@ -486,7 +486,7 @@ impl App {
             .filter(|(src, target)| src != target)
             .collect();
         if jobs.is_empty() {
-            self.mode = Mode::Message("Those files are already in this directory.".into());
+            self.mode = Mode::error("Those files are already in this directory.".into());
             return;
         }
         let op = clip.op;
@@ -553,6 +553,7 @@ impl App {
         self.finish(result.err().map(|e| e.to_string()));
     }
 
+    #[track_caller]
     pub(super) fn finish(&mut self, error: Option<String>) {
         let mut errors: Vec<String> = error.into_iter().collect();
         self.free = Default::default();
@@ -562,7 +563,7 @@ impl App {
             }
         }
         if !errors.is_empty() {
-            self.mode = Mode::Message(errors.join("\n"));
+            self.mode = Mode::error(errors.join("\n"));
         }
     }
 
@@ -573,7 +574,10 @@ impl App {
         x.sample(Instant::now());
         match x.rx.try_recv() {
             Ok(XMsg::Ask(src, target)) => x.ask = Some((src, target)),
-            Ok(XMsg::Error(text)) => x.error = Some(text),
+            Ok(XMsg::Error(text)) => {
+                report(&text);
+                x.error = Some(text);
+            }
             Ok(XMsg::Done(error)) => {
                 let progress = x.progress.clone();
                 let skipped = progress.skipped.load(Ordering::Relaxed);
@@ -598,7 +602,7 @@ impl App {
             Err(TryRecvError::Empty) => {}
             Err(TryRecvError::Disconnected) => {
                 self.rename_running = None;
-                self.mode = Mode::Message("worker thread failed".into())
+                self.mode = Mode::error("worker thread failed".into())
             }
         }
     }

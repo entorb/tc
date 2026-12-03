@@ -30,7 +30,7 @@ impl App {
         if let Some(file) = &self.popular_file
             && let Err(e) = popular::save(file, &self.popular)
         {
-            self.mode = Mode::Message(e.to_string());
+            self.mode = Mode::error(e.to_string());
         }
     }
 
@@ -52,7 +52,7 @@ impl App {
             KeyCode::Enter if shown => {
                 let path = self.popular[sel].path.clone();
                 if let Err(e) = self.panels[self.active].go(path) {
-                    self.mode = Mode::Message(e.to_string());
+                    self.mode = Mode::error(e.to_string());
                 }
                 return;
             }

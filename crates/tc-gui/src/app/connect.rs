@@ -27,7 +27,7 @@ impl App {
         self.sync_again.take_if(|s| s.1.iter().any(remote));
         self.found.take_if(|f| f.remote);
         if !errors.is_empty() {
-            self.mode = Mode::Message(errors.join("\n"));
+            self.mode = Mode::error(errors.join("\n"));
         }
     }
 }
@@ -50,7 +50,7 @@ impl App {
         if let Some(file) = &self.connections_file
             && let Err(e) = hotlist::save(file, &self.connections)
         {
-            self.mode = Mode::Message(e.to_string());
+            self.mode = Mode::error(e.to_string());
         }
     }
 
@@ -99,7 +99,7 @@ impl App {
     pub(super) fn conn_save(&mut self, row: Option<usize>, text: &str) {
         let text = text.trim();
         if let Err(e) = tc_remote::Url::parse(text) {
-            self.mode = Mode::Message(e.to_string());
+            self.mode = Mode::error(e.to_string());
             return;
         }
         let url = PathBuf::from(text);
@@ -171,13 +171,13 @@ impl App {
             Ok(CMsg::Done(Ok((remote, dir)))) => {
                 self.mode = Mode::Normal;
                 if let Err(e) = self.panels[self.active].open_remote(remote, dir.into()) {
-                    self.mode = Mode::Message(e.to_string());
+                    self.mode = Mode::error(e.to_string());
                 }
             }
             Ok(CMsg::Done(Err(Error::Cancelled))) => self.mode = Mode::Normal,
-            Ok(CMsg::Done(Err(e))) => self.mode = Mode::Message(format!("{}: {e}", c.url)),
+            Ok(CMsg::Done(Err(e))) => self.mode = Mode::error(format!("{}: {e}", c.url)),
             Err(TryRecvError::Disconnected) => {
-                self.mode = Mode::Message("connect worker failed".into())
+                self.mode = Mode::error("connect worker failed".into())
             }
         }
     }
@@ -197,7 +197,7 @@ impl App {
 
     pub(super) fn fetch(&mut self, r: Arc<dyn Remote>, path: PathBuf, size: u64, edit: bool) {
         if size > VIEW_CAP {
-            self.mode = Mode::Message("File over 1 GiB: copy it with F5 instead.".into());
+            self.mode = Mode::error("File over 1 GiB: copy it with F5 instead.".into());
             return;
         }
         let title = PathBuf::from(format!("{}{}", r.url(), vfs::rpath(&path)));

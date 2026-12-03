@@ -17,7 +17,7 @@ impl App {
             KeyCode::Char('t') => {
                 match self.panels[side].duplicate() {
                     Ok(p) => self.push_tab(side, p),
-                    Err(e) => self.mode = Mode::Message(e.to_string()),
+                    Err(e) => self.mode = Mode::error(e.to_string()),
                 }
                 return;
             }
@@ -49,7 +49,7 @@ impl App {
         }
         // the directory may have changed while the tab was hidden
         if let Err(e) = self.panels[side].reload() {
-            self.mode = Mode::Message(e.to_string());
+            self.mode = Mode::error(e.to_string());
         }
     }
 
@@ -78,7 +78,7 @@ impl App {
                 self.active = side;
                 self.push_tab(side, p);
             }
-            Err(e) => self.mode = Mode::Message(e.to_string()),
+            Err(e) => self.mode = Mode::error(e.to_string()),
         }
     }
 
@@ -93,7 +93,7 @@ impl App {
         self.active = 1 - side;
         self.push_tab(1 - side, moved);
         if let Err(e) = self.panels[side].reload() {
-            self.mode = Mode::Message(e.to_string());
+            self.mode = Mode::error(e.to_string());
         }
     }
 
@@ -116,7 +116,7 @@ impl App {
         };
         match tab {
             Ok(p) => self.push_tab(i, p),
-            Err(e) => self.mode = Mode::Message(e.to_string()),
+            Err(e) => self.mode = Mode::error(e.to_string()),
         }
     }
 
@@ -164,7 +164,7 @@ impl App {
         match &mut self.mode {
             Mode::View { view, .. } => {
                 if let Err(e) = view.scroll(lines) {
-                    self.mode = Mode::Message(e.to_string());
+                    self.mode = Mode::error(e.to_string());
                 }
             }
             Mode::Edit {

@@ -34,7 +34,7 @@ impl App {
             p.remote().is_none() && p.archive().is_none() && !p.is_virtual()
         };
         if !local(a) || !local(o) {
-            self.mode = Mode::Message("Links: local directories only.".into());
+            self.mode = Mode::error("Links: local directories only.".into());
             return;
         }
         let Some(e) = a.current().filter(|e| e.name != "..") else {

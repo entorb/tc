@@ -35,6 +35,7 @@ mod pack;
 mod panel_filter;
 mod popular;
 mod props;
+mod report;
 mod tabs;
 mod tc_keys;
 mod tools;
@@ -51,6 +52,8 @@ pub use menu::{
 };
 pub use panel_filter::FilterForm;
 pub use props::PropsForm;
+pub use report::report;
+use report::reported;
 pub use tools::find::{FindForm, Found, FoundSort};
 pub use tools::ncdu::Ncdu;
 pub use tools::rename::RenameForm;
@@ -712,7 +715,7 @@ impl App {
             KeyCode::Left | KeyCode::Right if alt => {
                 let delta = if key.code == KeyCode::Left { -1 } else { 1 };
                 if let Err(e) = self.panels[self.active].history_step(delta) {
-                    self.mode = Mode::Message(e.to_string());
+                    self.mode = Mode::error(e.to_string());
                 }
             }
             KeyCode::Esc => {
@@ -722,7 +725,7 @@ impl App {
                 }
                 panel.apply_filter(EntryFilter::default());
                 if let Err(e) = panel.leave_virtual() {
-                    self.mode = Mode::Message(e.to_string());
+                    self.mode = Mode::error(e.to_string());
                 }
             }
             // type-to-search: letters and digits start quick search, other keys keep their meaning
@@ -748,7 +751,7 @@ impl App {
                     .filter(|_| panel.is_virtual())
                     .map(|e| PathBuf::from(&e.name));
                 if let Some(Err(e)) = file.map(|f| panel.reveal(&f)) {
-                    self.mode = Mode::Message(e.to_string());
+                    self.mode = Mode::error(e.to_string());
                 }
             }
             KeyCode::Char('m') => self.multi_rename(),
@@ -767,7 +770,7 @@ impl App {
             KeyCode::Char('A') => self.panels[self.active].unselect_all(),
             KeyCode::Char('R') => {
                 if !self.panels[self.active].restore_selection() {
-                    self.mode = Mode::Message("No earlier selection in this directory.".into());
+                    self.mode = Mode::error("No earlier selection in this directory.".into());
                 }
             }
             KeyCode::Char('T') => self.reopen_tab(),
@@ -786,7 +789,7 @@ impl App {
             KeyCode::Char('r') => {
                 self.free = Default::default();
                 if let Err(e) = self.panels[self.active].reload() {
-                    self.mode = Mode::Message(e.to_string());
+                    self.mode = Mode::error(e.to_string());
                 }
             }
             KeyCode::Char('\\') => {
@@ -798,7 +801,7 @@ impl App {
                     None => Ok(()),
                 };
                 if let Err(e) = result {
-                    self.mode = Mode::Message(e.to_string());
+                    self.mode = Mode::error(e.to_string());
                 }
             }
             KeyCode::Insert => self.copy_paths(),
@@ -862,14 +865,14 @@ impl App {
             return;
         }
         if self.ncdu.is_none() && self.panels[self.active].archive().is_some() {
-            self.mode = Mode::Message("No commands inside an archive.".into());
+            self.mode = Mode::error("No commands inside an archive.".into());
             return;
         }
         cmdline::push_history(&mut self.history, cmd);
         if let Some(file) = &self.history_file
             && let Err(e) = cmdline::save_history(file, &self.history)
         {
-            self.mode = Mode::Message(e.to_string());
+            self.mode = Mode::error(e.to_string());
         }
         let remote = match &self.ncdu {
             Some(st) => st.remote.as_ref(),
@@ -894,7 +897,7 @@ impl App {
         self.free = Default::default();
         for p in &mut self.panels {
             if let Err(e) = p.reload() {
-                self.mode = Mode::Message(e.to_string());
+                self.mode = Mode::error(e.to_string());
             }
         }
     }
@@ -967,7 +970,7 @@ impl App {
                     panel.parent()
                 };
                 match (result, step) {
-                    (Err(e), _) => self.mode = Mode::Message(e.to_string()),
+                    (Err(e), _) => self.mode = Mode::error(e.to_string()),
                     (Ok(()), Some(step)) => self.browse_follow(step),
                     _ => {}
                 }
@@ -978,9 +981,7 @@ impl App {
             KeyCode::F(3 | 4) if panel.remote().is_some() => {
                 self.fetch_remote(code == KeyCode::F(4))
             }
-            KeyCode::F(7) if panel.archive().is_some() => {
-                self.mode = Mode::Message(READ_ONLY.into())
-            }
+            KeyCode::F(7) if panel.archive().is_some() => self.mode = Mode::error(READ_ONLY.into()),
             KeyCode::F(3 | 4)
                 if self
                     .current_file()
@@ -1023,7 +1024,7 @@ impl App {
         match self.panels[self.active].remote().cloned() {
             Some(r) => {
                 if let Err(e) = self.panels[1 - self.active].open_remote(r, path) {
-                    self.mode = Mode::Message(e.to_string());
+                    self.mode = Mode::error(e.to_string());
                 }
             }
             None => self.go(1 - self.active, path),
@@ -1032,7 +1033,7 @@ impl App {
 
     fn go(&mut self, i: usize, path: PathBuf) {
         if let Err(e) = self.panels[i].go(path) {
-            self.mode = Mode::Message(e.to_string());
+            self.mode = Mode::error(e.to_string());
         }
     }
 
@@ -1097,7 +1098,7 @@ impl App {
             .stderr(Stdio::null())
             .spawn();
         if let Err(e) = spawned {
-            self.mode = Mode::Message(format!("{}: {e}", path.display()));
+            self.mode = Mode::error(format!("{}: {e}", path.display()));
         }
     }
 
@@ -1106,12 +1107,11 @@ impl App {
         use std::process::Stdio;
         let panel = &self.panels[self.active];
         if panel.remote().is_some() || panel.archive().is_some() || panel.is_virtual() {
-            self.mode = Mode::Message("Terminal: local directories only.".into());
+            self.mode = Mode::error("Terminal: local directories only.".into());
             return;
         }
         let Some(mut cmd) = cmdline::terminal_command(panel.path()) else {
-            self.mode =
-                Mode::Message("Terminal: no terminal emulator found (set $TERMINAL).".into());
+            self.mode = Mode::error("Terminal: no terminal emulator found (set $TERMINAL).".into());
             return;
         };
         match cmd
@@ -1123,18 +1123,18 @@ impl App {
             Ok(mut child) => {
                 std::thread::spawn(move || child.wait());
             }
-            Err(e) => self.mode = Mode::Message(format!("Terminal: {e}")),
+            Err(e) => self.mode = Mode::error(format!("Terminal: {e}")),
         }
     }
 
     /// Shift+F4: ask for a file name, prefilled with the cursor file.
     fn new_file_prompt(&mut self) {
         if self.panels[self.active].archive().is_some() {
-            self.mode = Mode::Message(READ_ONLY.into());
+            self.mode = Mode::error(READ_ONLY.into());
             return;
         }
         if self.panels[self.active].remote().is_some() {
-            self.mode = Mode::Message(REMOTE.into());
+            self.mode = Mode::error(REMOTE.into());
             return;
         }
         let name = self
@@ -1153,7 +1153,7 @@ impl App {
         }
         if std::fs::symlink_metadata(&path).is_err() {
             if let Err(e) = ops::touch(&dir, &OsString::from(name)) {
-                self.mode = Mode::Message(e.to_string());
+                self.mode = Mode::error(e.to_string());
                 return;
             }
             self.finish(None);
@@ -1265,7 +1265,7 @@ impl App {
             return;
         };
         if entry.size > VIEW_CAP {
-            self.mode = Mode::Message("Entry over 1 GiB: copy it out with F5 instead.".into());
+            self.mode = Mode::error("Entry over 1 GiB: copy it out with F5 instead.".into());
             return;
         }
         let total = entry.size;
@@ -1324,14 +1324,13 @@ impl App {
             // a failed rescan keeps the old tree
             Err(_) if st.splice.is_some() => {
                 st.splice = None;
-                if let Mode::Ncdu(st) = mem::replace(
-                    &mut self.mode,
-                    Mode::Message("Dir Size scan failed.".into()),
-                ) {
+                if let Mode::Ncdu(st) =
+                    mem::replace(&mut self.mode, Mode::error("Dir Size scan failed.".into()))
+                {
                     self.ncdu = Some(st);
                 }
             }
-            Err(_) => self.mode = Mode::Message("Dir Size scan failed.".into()),
+            Err(_) => self.mode = Mode::error("Dir Size scan failed.".into()),
         }
         true
     }
@@ -1346,7 +1345,7 @@ impl App {
             let tabs = self.tabs.iter_mut().flatten();
             for p in self.panels.iter_mut().chain(tabs) {
                 if let Some(Err(e)) = p.poll() {
-                    self.mode = Mode::Message(e.to_string());
+                    self.mode = Mode::error(e.to_string());
                 }
             }
         }
@@ -1391,7 +1390,7 @@ impl App {
         if let Mode::Top(p) = &mut self.mode
             && let Some(e) = p.tick()
         {
-            self.mode = Mode::Message(format!("Processes: {e}"));
+            self.mode = Mode::error(format!("Processes: {e}"));
             return;
         }
         if self.ncdu_job_tick() {
@@ -1408,7 +1407,7 @@ impl App {
             Ok(done) => done,
             Err(TryRecvError::Disconnected) => {
                 self.rename_running = None;
-                self.mode = Mode::Message("worker thread failed".into());
+                self.mode = Mode::error("worker thread failed".into());
                 return;
             }
         };
@@ -1422,7 +1421,7 @@ impl App {
             }
             Done::Fetched(_, _, Err(Error::Cancelled)) => {}
             Done::Fetched(_, remote, Err(e)) => {
-                self.mode = Mode::Message(format!("{}: {e}", remote.display()))
+                self.mode = Mode::error(format!("{}: {e}", remote.display()))
             }
             Done::Extracted(Ok((tmp, file))) => match Viewer::open(&file) {
                 Ok(view) => {
@@ -1432,11 +1431,11 @@ impl App {
                         view,
                     };
                 }
-                Err(e) => self.mode = Mode::Message(format!("{}: {e}", path.display())),
+                Err(e) => self.mode = Mode::error(format!("{}: {e}", path.display())),
             },
             Done::Listed(Err(Error::Cancelled)) | Done::Extracted(Err(Error::Cancelled)) => {}
             Done::Listed(Err(e)) | Done::Extracted(Err(e)) => {
-                self.mode = Mode::Message(format!("{}: {e}", path.display()))
+                self.mode = Mode::error(format!("{}: {e}", path.display()))
             }
             Done::Loaded(Ok(editor)) => {
                 self.mode = Mode::Edit {
@@ -1446,7 +1445,7 @@ impl App {
             }
             Done::Loaded(Err(Error::Binary)) => self.open_viewer(path),
             Done::Loaded(Err(Error::Cancelled)) => {}
-            Done::Loaded(Err(e)) => self.mode = Mode::Message(e.to_string()),
+            Done::Loaded(Err(e)) => self.mode = Mode::error(e.to_string()),
             Done::HostFiles(Some(host)) => self.paste_with(host),
             Done::HostFiles(None) => {}
             Done::Props(result) | Done::Packed(result) => {

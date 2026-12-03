@@ -1,0 +1,125 @@
+//! Error popups also go to Sentry (client set up in `crash.rs`; without one, e.g. in tests,
+//! nothing is sent), with the code location and file names and servers masked.
+
+use std::collections::HashSet;
+use std::panic::Location;
+use std::sync::{LazyLock, Mutex, PoisonError};
+
+use super::Mode;
+
+/// Distinct reports per run: a failing loop must not eat the Sentry quota.
+const MAX_REPORTS: usize = 50;
+
+static SENT: LazyLock<Mutex<HashSet<String>>> = LazyLock::new(Mutex::default);
+
+impl Mode {
+    /// The error popup, reported. Popups that only inform use [`Mode::Message`].
+    #[track_caller]
+    pub fn error(text: String) -> Self {
+        report(&text);
+        Self::Message(text)
+    }
+}
+
+/// Send `text`, masked, once per run and code location.
+#[track_caller]
+pub fn report(text: &str) {
+    let at = Location::caller();
+    let message = format!("{}:{}: {}", at.file(), at.line(), mask(text));
+    let mut sent = SENT.lock().unwrap_or_else(PoisonError::into_inner);
+    if sent.len() < MAX_REPORTS && sent.insert(message.clone()) {
+        sentry::capture_message(&message, sentry::Level::Error);
+    }
+}
+
+/// [`report`] for an error text that is kept, e.g. in the editor's popup.
+#[track_caller]
+pub(super) fn reported(text: String) -> String {
+    report(&text);
+    text
+}
+
+/// Replaces quoted text, and in each `: ` separated part whatever looks like a path, URL,
+/// `user@host`, file name or address.
+// shortcut: pattern based, a bare name without a dot or a login in free server text gets
+// through; send error kinds instead of texts if that shows up
+fn mask(text: &str) -> String {
+    let lines: Vec<_> = text.lines().map(mask_line).collect();
+    lines.join("\n")
+}
+
+fn mask_line(line: &str) -> String {
+    let parts: Vec<_> = mask_quoted(line).split(": ").map(mask_part).collect();
+    parts.join(": ")
+}
+
+/// `"…"` and `` `…` ``, also `'…'` where the quote starts a word (not `can't`).
+fn mask_quoted(line: &str) -> String {
+    let mut out = String::new();
+    let mut close = None;
+    let mut prev = ' ';
+    for c in line.chars() {
+        if let Some(q) = close {
+            if c == q {
+                close = None;
+                out.push(c);
+            }
+        } else {
+            out.push(c);
+            if c == '"' || c == '`' || (c == '\'' && !prev.is_alphanumeric()) {
+                close = Some(c);
+                out.push('…');
+            }
+        }
+        prev = c;
+    }
+    out
+}
+
+/// Paths and file names may hold spaces: a path is masked from its first word to the end of the
+/// part, a file name from the start of the part to its last dotted word.
+fn mask_part(part: &str) -> String {
+    let words: Vec<&str> = part.split(' ').collect();
+    if let Some(i) = words.iter().position(|w| w.contains(['/', '\\', '@'])) {
+        return [&words[..i], &["<path>"]].concat().join(" ");
+    }
+    match words.iter().rposition(|w| is_dotted(w)) {
+        Some(i) => [&["<name>"], &words[i + 1..]].concat().join(" "),
+        None => part.to_owned(),
+    }
+}
+
+/// A dot between two letters or digits: file name, host name or address.
+fn is_dotted(word: &str) -> bool {
+    let c: Vec<char> = word.chars().collect();
+    c.windows(3)
+        .any(|w| w[1] == '.' && w[0].is_alphanumeric() && w[2].is_alphanumeric())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::mask;
+
+    #[test]
+    fn masks_paths_names_and_servers() {
+        for (text, want) in [
+            (
+                "/home/al/My Secret.txt: Permission denied (os error 13)",
+                "<path>: Permission denied (os error 13)",
+            ),
+            (r"C:\Users\al\x y: denied", "<path>: denied"),
+            ("sftp://al@box/srv: timed out", "<path>: timed out"),
+            ("connect al@box refused", "connect <path>"),
+            ("Tax 2025.pdf: gone", "<name>: gone"),
+            ("no route to 10.0.0.7 today", "<name> today"),
+            (
+                "name \"secret\" and 'x y' taken",
+                "name \"…\" and '…' taken",
+            ),
+            ("can't read\n/a: no", "can't read\n<path>: no"),
+            ("worker thread failed.", "worker thread failed."),
+        ] {
+            assert_eq!(mask(text), want, "{text}");
+        }
+    }
+}

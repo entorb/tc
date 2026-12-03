@@ -144,9 +144,10 @@ impl App {
         self.save_or_message();
     }
 
+    #[track_caller]
     fn save_or_message(&mut self) {
         if let Err(e) = self.save_session() {
-            self.mode = Mode::Message(format!("{e:#}"));
+            self.mode = Mode::error(format!("{e:#}"));
         }
     }
 
