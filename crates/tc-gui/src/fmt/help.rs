@@ -182,6 +182,8 @@ Alt+Enter       properties of marked entries, else the cursor
                 elsewhere read-only; local panels only
 
 == Tools ==
+Project on GitHub
+                (F9 Tools) open tc's repository in the browser
 Settings        (F9 Tools) daily update check on / off, font
                 size, external editor (F2 picks it);
                 uses HTTPS_PROXY, else the Windows system proxy

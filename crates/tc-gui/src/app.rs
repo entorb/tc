@@ -639,6 +639,19 @@ impl App {
         self.mode = Mode::Cmd(l);
     }
 
+    /// F9 entries without a shortcut: `Null`, told apart by the modifiers.
+    fn keyless_entry(&mut self, mods: KeyModifiers) {
+        let alt = mods.contains(KeyModifiers::ALT);
+        let shift = mods.contains(KeyModifiers::SHIFT);
+        if mods.contains(KeyModifiers::CONTROL) {
+            self.link_open(alt);
+        } else if shift {
+            self.open_repo();
+        } else {
+            self.open_settings();
+        }
+    }
+
     fn normal_mode_key(&mut self, key: KeyEvent) {
         let alt = key.modifiers.contains(KeyModifiers::ALT);
         let shift = key.modifiers.contains(KeyModifiers::SHIFT);
@@ -648,8 +661,7 @@ impl App {
         }
         match key.code {
             KeyCode::F(4) if shift => self.new_file_prompt(),
-            KeyCode::Null if ctrl => self.link_open(alt),
-            KeyCode::Null if alt => self.open_settings(),
+            KeyCode::Null if ctrl || alt || shift => self.keyless_entry(key.modifiers),
             KeyCode::F(6) if shift => self.rename(),
             KeyCode::Enter if alt => self.props_open(),
             KeyCode::Enter if self.default_open().is_some() => {

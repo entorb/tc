@@ -96,7 +96,9 @@ pub fn draw(ui: &mut Ui, app: &mut App, look: &mut Look) {
             _ => draw_ncdu(ui, app),
         });
     } else {
-        egui::Panel::top("menu").show(ui, |ui| menu_bar(ui, app));
+        let close_menu = egui::Panel::top("menu")
+            .show(ui, |ui| menu_bar(ui, app))
+            .inner;
         egui::Panel::top("toolbar").show(ui, |ui| toolbar(ui, app));
         if matches!(app.mode, Mode::Cmd(_)) {
             egui::Panel::bottom("cmd").show(ui, |ui| cmdline(ui, app));
@@ -108,6 +110,10 @@ pub fn draw(ui: &mut Ui, app: &mut App, look: &mut Look) {
                 }
             });
         });
+        // only now: the panels still saw the menu, so the closing click does nothing else
+        if close_menu {
+            app.mode = Mode::Normal;
+        }
     }
     overlays(ui.ctx(), app);
     apply_field(ui.ctx(), app);

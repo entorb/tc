@@ -555,3 +555,47 @@ fn text_box_selects_and_multi_rename_preview_follows() {
         f.preview
     );
 }
+
+#[test]
+/// A click beside the open F9 menu closes it and does nothing else; a title switches menus.
+fn click_beside_menu_closes_it() {
+    let tmp = tempfile::tempdir().unwrap();
+    std::fs::write(tmp.path().join("a.txt"), "").unwrap();
+    let open = || Panel::open(tmp.path()).unwrap();
+    let mut app = App::new(open(), open());
+    let (ctx, mut look) = (egui::Context::default(), Look::default());
+    let click = |app: &mut App, look: &mut Look, pos: egui::Pos2| {
+        let button = |pressed| Event::PointerButton {
+            pos,
+            button: egui::PointerButton::Primary,
+            pressed,
+            modifiers: Modifiers::NONE,
+        };
+        frame(&ctx, app, look, vec![Event::PointerMoved(pos)]);
+        frame(&ctx, app, look, vec![button(true)]);
+        frame(&ctx, app, look, vec![button(false)]);
+    };
+    frame(&ctx, &mut app, &mut look, vec![]);
+    let title = text_rect(&ctx, &mut app, &mut look, "Panel").center();
+    let date = text_rect(&ctx, &mut app, &mut look, "Date").center();
+    let before = (app.active, app.panels[0].sort());
+    let f9 = || vec![press(Key::F9, Modifiers::NONE)];
+    // a column header, an empty spot of the menu bar
+    for pos in [date, egui::pos2(880.0, title.y)] {
+        frame(&ctx, &mut app, &mut look, f9());
+        frame(&ctx, &mut app, &mut look, vec![]);
+        click(&mut app, &mut look, pos);
+        assert!(matches!(app.mode, Mode::Normal), "{pos:?}");
+        assert_eq!((app.active, app.panels[0].sort()), before);
+    }
+    // the File menu is taller than the test screen: it scrolls and leaves the titles free
+    frame(&ctx, &mut app, &mut look, f9());
+    frame(&ctx, &mut app, &mut look, vec![]);
+    let end = vec![press(Key::End, Modifiers::NONE)];
+    frame(&ctx, &mut app, &mut look, end);
+    frame(&ctx, &mut app, &mut look, vec![]);
+    let shown = frame(&ctx, &mut app, &mut look, vec![]);
+    assert!(shown.contains("Quit\n"), "{shown}");
+    click(&mut app, &mut look, title);
+    assert!(matches!(app.mode, Mode::Menu(4, 0)));
+}

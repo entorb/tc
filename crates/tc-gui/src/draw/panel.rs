@@ -89,7 +89,8 @@ pub(super) fn draw_panel(
     {
         app.focus_panel(i);
     }
-    match action {
+    // a click beside the open F9 menu only closes it
+    match action.filter(|_| !matches!(app.mode, Mode::Menu(..))) {
         Some(Action::Sort(key)) => app.sort_by(i, key),
         Some(Action::Click(idx, mods, double)) => app.click_entry(i, idx, mods, double),
         Some(Action::NewTab(idx)) => app.open_tab(i, idx),

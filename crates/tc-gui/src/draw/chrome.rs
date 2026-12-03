@@ -1,22 +1,25 @@
 use super::widgets::line_edit;
 use super::{MUTED, SYNC_LEFT, SYNC_RIGHT, icons, mono};
 
-use eframe::egui::{self, Button, Id, RichText, Sense, Ui};
+use eframe::egui::{self, Button, Id, RichText, ScrollArea, Sense, Ui};
 use tc_gui::app::{App, MENUS, Mode, TOOLBAR, ToolItem};
 use tc_gui::{KeyCode, KeyEvent, KeyModifiers};
 /// Top menu bar (F9 or click); the open group drops down below its title.
-pub(super) fn menu_bar(ui: &mut Ui, app: &mut App) {
+/// True after a click beside the open menu: the caller closes it once the rest is drawn.
+pub(super) fn menu_bar(ui: &mut Ui, app: &mut App) -> bool {
     let open = if let Mode::Menu(g, _) = app.mode {
         Some(g)
     } else {
         None
     };
     let mut run = None;
+    let (mut outside, mut on_title) = (false, false);
     ui.horizontal(|ui| {
         for (g, (title, items)) in MENUS.iter().enumerate() {
             // not focusable: Tab stays with the app instead of walking into the menu
             let r = ui.add(Button::selectable(open == Some(g), *title).sense(Sense::CLICK));
             if r.clicked() {
+                on_title = true;
                 app.mode = if open == Some(g) {
                     Mode::Normal
                 } else {
@@ -31,7 +34,9 @@ pub(super) fn menu_bar(ui: &mut Ui, app: &mut App) {
             } else {
                 0
             };
-            if let Some(i) = menu_drop(ui, r.rect.left_bottom(), items, sel) {
+            let (clicked, beside) = menu_drop(ui, r.rect.left_bottom(), (g, sel), items);
+            outside = beside;
+            if let Some(i) = clicked {
                 run = Some((g, i));
             }
         }
@@ -39,34 +44,71 @@ pub(super) fn menu_bar(ui: &mut Ui, app: &mut App) {
     if let Some((g, i)) = run {
         app.menu_run(g, i);
     }
+    outside && !on_title
 }
 
-/// Dropdown of one menu group; returns the clicked item.
+/// Dropdown of one menu group; returns the clicked item and whether a click went beside it.
 fn menu_drop(
     ui: &Ui,
     pos: egui::Pos2,
+    (group, sel): (usize, usize),
     items: &[(&str, KeyCode, KeyModifiers)],
-    sel: usize,
-) -> Option<usize> {
+) -> (Option<usize>, bool) {
     let mut run = None;
-    egui::Area::new(Id::unique("menu-drop"))
+    // down to the window's bottom edge, else egui pushes a long menu up over the titles
+    let height = ui.ctx().content_rect().bottom() - pos.y - 16.0;
+    let moved = selection_moved(ui.ctx(), (group, sel));
+    let area = egui::Area::new(Id::unique("menu-drop"))
         .order(egui::Order::Foreground)
         .fixed_pos(pos)
         .show(ui.ctx(), |ui| {
             egui::Frame::popup(ui.style()).show(ui, |ui| {
                 ui.set_width(260.0);
-                for (i, (label, ..)) in items.iter().enumerate() {
-                    let (name, key) = label.split_once("  ").unwrap_or((label, ""));
-                    let b = Button::selectable(i == sel, name)
-                        .shortcut_text(key.trim())
-                        .sense(Sense::CLICK)
-                        .min_size(egui::vec2(ui.available_width(), 0.0));
-                    if ui.add(b).clicked() {
-                        run = Some(i);
-                    }
-                }
+                let scroll = ScrollArea::vertical()
+                    .id_salt(group)
+                    .max_height(height)
+                    .min_scrolled_height(height);
+                scroll.show(ui, |ui| run = menu_items(ui, items, sel, moved));
             });
         });
+    (run, area.response.clicked_elsewhere())
+}
+
+/// True when the open menu or its selected row differs from the last frame's, also on opening:
+/// only then the list scrolls to the row, so the wheel stays free.
+fn selection_moved(ctx: &egui::Context, now: (usize, usize)) -> bool {
+    let frame = ctx.cumulative_frame_nr();
+    let last = ctx.data_mut(|d| {
+        let id = Id::unique("menu-sel");
+        let last = d.get_temp::<((usize, usize), u64)>(id);
+        d.insert_temp(id, (now, frame));
+        last
+    });
+    last.is_none_or(|(sel, f)| sel != now || f + 1 < frame)
+}
+
+/// Rows of the open dropdown; returns the clicked one.
+fn menu_items(
+    ui: &mut Ui,
+    items: &[(&str, KeyCode, KeyModifiers)],
+    sel: usize,
+    moved: bool,
+) -> Option<usize> {
+    let mut run = None;
+    for (i, (label, ..)) in items.iter().enumerate() {
+        let (name, key) = label.split_once("  ").unwrap_or((label, ""));
+        let b = Button::selectable(i == sel, name)
+            .shortcut_text(key.trim())
+            .sense(Sense::CLICK)
+            .min_size(egui::vec2(ui.available_width(), 0.0));
+        let r = ui.add(b);
+        if i == sel && moved {
+            r.scroll_to_me(None);
+        }
+        if r.clicked() {
+            run = Some(i);
+        }
+    }
     run
 }
 

@@ -214,6 +214,7 @@ pub const MENUS: [(&str, &[MenuItem]); 5] = [
         "Tools",
         &[
             ("Help                F1", KeyCode::F(1), N),
+            ("Project on GitHub", KeyCode::Null, S),
             ("Dir size (ncdu)     Ctrl+Space", KeyCode::Char(' '), C),
             ("Processes (top)     Ctrl+P", KeyCode::Char('p'), C),
             ("Find files          Ctrl+F", KeyCode::Char('f'), C),

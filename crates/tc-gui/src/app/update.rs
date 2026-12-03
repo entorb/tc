@@ -1,6 +1,6 @@
 //! Daily update check of release builds (GitHub latest release) and the Settings form (F9 Tools).
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::thread::{self, JoinHandle};
 
 use crate::{KeyCode, KeyEvent};
@@ -16,6 +16,7 @@ pub const VERSION: Option<&str> = match option_env!("TC_VERSION") {
 };
 
 pub const RELEASES: &str = "https://github.com/entorb/tc/releases/latest";
+const REPO: &str = "https://github.com/entorb/tc";
 const CHECK_DAILY: &str = "Check for updates daily";
 const FONT_SIZE: &str = "Font size";
 const EDITOR: &str = "External editor (F2 to pick)";
@@ -118,6 +119,11 @@ impl App {
             }
         }
         self.set_update_check(check);
+    }
+
+    /// F9 Tools: the project page in the default browser.
+    pub(super) fn open_repo(&mut self) {
+        self.spawn_detached(Path::new(REPO), tc_core::cmdline::open_command, None);
     }
 
     fn set_update_check(&mut self, on: bool) {
