@@ -1,12 +1,9 @@
 //! App state and key handling, independent of the drawing.
 
 use std::collections::VecDeque;
-use std::ffi::{OsStr, OsString};
-use std::mem;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
-use std::sync::mpsc::{self, TryRecvError};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::thread;
 use std::time::{Duration, Instant};
 
@@ -17,22 +14,25 @@ use tc_core::cmdline::{self, LineEdit};
 use tc_core::edit::Editor;
 use tc_core::panel::{EntryFilter, Panel, SortKey};
 use tc_core::vfs::Remote;
-use tc_core::{Error, hotlist, ops, view::Viewer};
-use tc_remote::Prompt;
+use tc_core::{hotlist, ops, view::Viewer};
 
 mod bookmark_edit;
 mod bookmarks;
 mod browse_sync;
+mod cmd;
 mod compare;
 mod config;
 mod conn_form;
 mod connect;
 mod editor;
 mod help;
+mod jobs;
+mod launch;
 mod link;
 mod menu;
 mod pack;
 mod panel_filter;
+mod paste;
 mod popular;
 mod props;
 mod report;
@@ -592,58 +592,6 @@ impl App {
         }
     }
 
-    /// Measure free space in a thread when a panel shows another local directory (a hung mount
-    /// must not freeze the UI); a stale thread writes into the replaced counter.
-    fn free_tick(&mut self) {
-        for (p, f) in self.panels.iter().zip(&mut self.free) {
-            let local = p.remote().is_none() && p.archive().is_none() && !p.is_virtual();
-            let dir = if local { p.path() } else { Path::new("") };
-            if f.0 != dir {
-                *f = (dir.to_owned(), Arc::default());
-                if local {
-                    let (dir, out) = (f.0.clone(), f.1.clone());
-                    thread::spawn(move || {
-                        if let Some(n) = hotlist::free_space(&dir) {
-                            out.store(n.saturating_add(1), Ordering::Relaxed);
-                        }
-                    });
-                }
-            }
-        }
-    }
-
-    fn dir_job_tick(&mut self) {
-        if let Some((side, dir, p)) = &self.dir_job
-            && p.scanned.load(Ordering::Acquire)
-        {
-            let (side, dir, bytes) = (*side, dir.clone(), p.total.load(Ordering::Relaxed));
-            self.dir_job = None;
-            if let (Some(parent), Some(name)) = (dir.parent(), dir.file_name()) {
-                // only the panel Space was pressed in, the other one may show the same directory
-                let panel = &mut self.panels[side];
-                if panel.path() == parent && !panel.is_virtual() && panel.archive().is_none() {
-                    panel.set_dir_size(name.to_owned(), bytes);
-                }
-            }
-            if let Some((side, next)) = self.dir_queue.pop() {
-                self.calc_dir_size(side, next);
-            }
-        }
-    }
-
-    fn cmd_key(&mut self, mut l: LineEdit, key: KeyEvent) {
-        match key.code {
-            KeyCode::Esc => return,
-            KeyCode::Enter => return self.run_cmd(&l.text),
-            KeyCode::Up => l.prev(&self.history),
-            KeyCode::Down => l.next(&self.history),
-            _ => {
-                edit_key(&mut l, key);
-            }
-        }
-        self.mode = Mode::Cmd(l);
-    }
-
     /// F9 entries without a shortcut: `Null`, told apart by the modifiers.
     fn keyless_entry(&mut self, mods: KeyModifiers) {
         let alt = mods.contains(KeyModifiers::ALT);
@@ -856,50 +804,6 @@ impl App {
         self.mode = Mode::Search(text);
     }
 
-    /// Remember the command and hand it to the main loop; empty does nothing.
-    fn run_cmd(&mut self, text: &str) {
-        let cmd = text.trim();
-        if cmd.is_empty() {
-            return;
-        }
-        if self.ncdu.is_none() && self.panels[self.active].archive().is_some() {
-            self.mode = Mode::error("No commands inside an archive.".into());
-            return;
-        }
-        cmdline::push_history(&mut self.history, cmd);
-        if let Some(file) = &self.history_file
-            && let Err(e) = cmdline::save_history(file, &self.history)
-        {
-            self.mode = Mode::error(e.to_string());
-        }
-        let remote = match &self.ncdu {
-            Some(st) => st.remote.as_ref(),
-            None => self.panels[self.active].remote(),
-        };
-        self.run = Some((
-            cmd.to_owned(),
-            self.cmd_dir(),
-            remote.map(|r| r.url().to_owned()),
-        ));
-    }
-
-    /// Where the command line runs: the browsed Dir Size directory, else the active panel.
-    pub fn cmd_dir(&self) -> PathBuf {
-        self.ncdu
-            .as_ref()
-            .map_or_else(|| self.panels[self.active].path().to_owned(), Ncdu::path)
-    }
-
-    /// After a command ran: files may have changed in both panels.
-    pub fn reload_all(&mut self) {
-        self.free = Default::default();
-        for p in &mut self.panels {
-            if let Err(e) = p.reload() {
-                self.mode = Mode::error(e.to_string());
-            }
-        }
-    }
-
     fn normal_key(&mut self, code: KeyCode) {
         let page = self.page as isize;
         let panel = &mut self.panels[self.active];
@@ -1006,17 +910,6 @@ impl App {
         }
     }
 
-    /// Space on a directory: sum its size in a worker thread (a newer request cancels the older one).
-    fn calc_dir_size(&mut self, side: usize, dir: PathBuf) {
-        if let Some((_, _, old)) = self.dir_job.take() {
-            old.cancel.store(true, Ordering::Relaxed);
-        }
-        let progress = Arc::new(ops::Progress::default());
-        let (p, d) = (progress.clone(), dir.clone());
-        thread::spawn(move || ops::scan(&[d], &p));
-        self.dir_job = Some((side, dir, progress));
-    }
-
     /// Ctrl+Left in the right panel, Ctrl+Right in the left: open cursor dir or archive
     /// (or containing dir when inside an archive) in the other panel.
     fn open_cursor_in_other(&mut self) {
@@ -1073,197 +966,6 @@ impl App {
         self.mode = Mode::Drives(rows, sel, panel);
     }
 
-    /// Ctrl+Insert: paths of the selection or cursor entry to the system clipboard.
-    fn copy_paths(&mut self) {
-        let panel = &self.panels[self.active];
-        let paths = panel.targets();
-        if !paths.is_empty() {
-            let url = panel.remote().map_or("", |r| r.url());
-            let lines: Vec<_> = paths
-                .iter()
-                .map(|p| format!("{url}{}", p.to_string_lossy()))
-                .collect();
-            self.copied = Some(lines.join("\n"));
-        }
-    }
-
-    /// Regular file under the cursor that Enter hands to the desktop (archives open in the panel).
-    fn default_open(&self) -> Option<PathBuf> {
-        self.current_file().filter(|p| Format::detect(p).is_none())
-    }
-
-    /// Start the default application detached; `xdg-open` and friends return at once.
-    fn open_default(&mut self, path: PathBuf) {
-        let cwd = path.parent().filter(|d| !d.as_os_str().is_empty());
-        self.spawn_detached(&path, cmdline::open_command, cwd);
-    }
-
-    /// F3 on media and office files: the host's quick preview.
-    fn open_preview(&mut self, path: PathBuf) {
-        let cwd = path.parent().filter(|d| !d.as_os_str().is_empty());
-        self.spawn_detached(&path, cmdline::view_command, cwd);
-    }
-
-    fn spawn_detached(
-        &mut self,
-        path: &Path,
-        command: fn(&Path) -> std::process::Command,
-        cwd: Option<&Path>,
-    ) {
-        use std::process::Stdio;
-        let mut c = command(path);
-        if let Some(dir) = cwd {
-            c.current_dir(dir);
-        }
-        let spawned = c
-            .stdin(Stdio::null())
-            .stdout(Stdio::null())
-            .stderr(Stdio::null())
-            .spawn();
-        if let Err(e) = spawned {
-            self.mode = Mode::error(format!("{}: {e}", path.display()));
-        }
-    }
-
-    /// Ctrl+O: system terminal in the active local directory, detached and reaped in the background.
-    fn start_terminal(&mut self) {
-        use std::process::Stdio;
-        let panel = &self.panels[self.active];
-        if panel.remote().is_some() || panel.archive().is_some() || panel.is_virtual() {
-            self.mode = Mode::error("Terminal: local directories only.".into());
-            return;
-        }
-        let Some(mut cmd) = cmdline::terminal_command(panel.path()) else {
-            self.mode = Mode::error("Terminal: no terminal emulator found (set $TERMINAL).".into());
-            return;
-        };
-        match cmd
-            .stdin(Stdio::null())
-            .stdout(Stdio::null())
-            .stderr(Stdio::null())
-            .spawn()
-        {
-            Ok(mut child) => {
-                std::thread::spawn(move || child.wait());
-            }
-            Err(e) => self.mode = Mode::error(format!("Terminal: {e}")),
-        }
-    }
-
-    fn ensure_local_writable(&mut self) -> bool {
-        let panel = &self.panels[self.active];
-        if panel.archive().is_some() {
-            self.mode = Mode::error(READ_ONLY.into());
-            return false;
-        }
-        if panel.remote().is_some() {
-            self.mode = Mode::error(REMOTE.into());
-            return false;
-        }
-        true
-    }
-
-    /// Shift+F3: ask for a new file name (empty prompt).
-    fn new_file_prompt(&mut self) {
-        if self.ensure_local_writable() {
-            self.mode = Mode::NewFile(LineEdit::default());
-        }
-    }
-
-    /// Create `name` unless it exists (never truncates), then edit it in the internal editor.
-    fn new_file(&mut self, name: &str) {
-        let dir = self.panels[self.active].path().to_owned();
-        let path = dir.join(name);
-        if name.is_empty() || path.is_dir() {
-            return;
-        }
-        if std::fs::symlink_metadata(&path).is_err() {
-            if let Err(e) = ops::touch(&dir, &OsString::from(name)) {
-                self.mode = Mode::error(e.to_string());
-                return;
-            }
-            self.finish(None);
-            self.panels[self.active].focus(OsStr::new(name));
-        }
-        self.edit_path(path);
-    }
-
-    /// Shift+F4: edit the cursor file in the external editor.
-    fn external_edit_current(&mut self) {
-        if self.ensure_local_writable()
-            && let Some(path) = self.current_file()
-        {
-            self.external_edit(path);
-        }
-    }
-
-    /// Pasted text: into the editor or the open prompt.
-    pub fn on_paste(&mut self, text: String) {
-        if let Some(input) = &mut self.input {
-            return paste_line(&mut input.text, &text);
-        }
-        if matches!(&self.mode, Mode::Settings(_)) {
-            return self.settings_paste(&text);
-        }
-        match &mut self.mode {
-            Mode::Edit {
-                editor,
-                error: None,
-            } => {
-                let text = text.replace("\r\n", "\n");
-                // still the line tc copied without a selection: above the cursor line, like VS Code
-                if self.line_clip && text == self.clipboard {
-                    editor.paste_lines(&text);
-                } else {
-                    editor.insert(&text, false);
-                }
-            }
-            Mode::Cmd(l)
-            | Mode::Transfer(_, _, l)
-            | Mode::Mkdir(l)
-            | Mode::Link(link::LinkAsk { line: l, .. })
-            | Mode::NewFile(l) => paste_line(l, &text),
-            Mode::ConnEdit(f) => {
-                if let Some(FormRow::Text(_, l)) = f.rows.get_mut(f.focus) {
-                    paste_line(l, &text);
-                }
-            }
-            Mode::BookmarkEdit(f) => {
-                if let Some(l) = f.line_mut() {
-                    paste_line(l, &text);
-                }
-            }
-            Mode::Connecting(Connecting {
-                ask: Some((Prompt::Password(_), l)),
-                ..
-            }) => paste_line(l, &text),
-            Mode::FindForm(f) => f.paste(&text),
-            Mode::MultiRename(f) => f.paste(&text),
-            Mode::Xfer(Xfer {
-                rename: Some(l), ..
-            }) => paste_line(l, &text),
-            _ => {
-                // lines the app draws itself (list `/` filters, update interval): the empty key
-                // runs their side effects (rows rebuild)
-                if let Some(l) = self.typed_line() {
-                    paste_line(l, &text);
-                    self.on_key(KeyEvent::new(KeyCode::Null, KeyModifiers::NONE));
-                }
-            }
-        }
-    }
-
-    /// Line typed into outside an egui text field, if one is open.
-    fn typed_line(&mut self) -> Option<&mut LineEdit> {
-        let f = match &mut self.mode {
-            Mode::Top(p) => return p.every_edit.as_mut(),
-            Mode::Ncdu(st) => &mut st.filter,
-            Mode::Found(f) => &mut f.filter,
-            _ => &mut self.list_filter,
-        };
-        f.editing.then_some(&mut f.line)
-    }
-
     /// True where keys go to the file panel (no prompt, dialog or help open).
     pub fn panel_keys(&self) -> bool {
         matches!(self.mode, Mode::Normal) && self.idle()
@@ -1275,220 +977,6 @@ impl App {
             .current()
             .filter(|e| !e.is_dir && panel.archive().is_none() && panel.remote().is_none())?;
         Some(panel.path().join(&entry.name))
-    }
-
-    /// List an archive in a worker thread; `tick` opens it in `side`.
-    fn spawn_archive(&mut self, side: usize, file: PathBuf) {
-        let total = std::fs::metadata(&file).map_or(1, |m| m.len());
-        let f = file.clone();
-        self.spawn("Listing", file, total, false, move |progress, cancel| {
-            Done::Listed(side, Archive::open(&f, progress, cancel))
-        });
-    }
-
-    /// F3/F4 inside an archive: extract the entry to a temp file (worker thread), then view it.
-    fn view_archive_entry(&mut self) {
-        let panel = &self.panels[self.active];
-        let (Some(arch), Some(entry)) = (panel.archive().cloned(), panel.current()) else {
-            return;
-        };
-        let fake = panel.path().join(&entry.name);
-        let Some(inner) = arch
-            .inner_of(&fake)
-            .filter(|_| !entry.is_dir && !entry.is_parent())
-        else {
-            return;
-        };
-        if entry.size > VIEW_CAP {
-            self.mode = Mode::error("Entry over 1 GiB: copy it out with F5 instead.".into());
-            return;
-        }
-        let total = entry.size;
-        self.spawn("Extracting", fake, total, false, move |progress, cancel| {
-            Done::Extracted(arch.extract_temp(&inner, VIEW_CAP, progress, cancel))
-        });
-    }
-
-    /// Run `work` in a thread; `tick` collects the result.
-    fn spawn(
-        &mut self,
-        label: &'static str,
-        path: PathBuf,
-        total: u64,
-        exit: bool,
-        work: impl FnOnce(&AtomicU64, &AtomicBool) -> Done + Send + 'static,
-    ) {
-        let (tx, rx) = mpsc::channel();
-        let (progress, cancel) = (
-            Arc::new(AtomicU64::new(0)),
-            Arc::new(AtomicBool::new(false)),
-        );
-        let (p, c) = (progress.clone(), cancel.clone());
-        thread::spawn(move || {
-            let _ = tx.send(work(&p, &c));
-        });
-        self.mode = Mode::Work(Job {
-            label,
-            path,
-            rx,
-            progress,
-            cancel,
-            total,
-            exit,
-            started: Instant::now(),
-        });
-    }
-
-    /// Join a finished Dir Size scan; true when one was handled.
-    fn ncdu_job_tick(&mut self) -> bool {
-        let Mode::Ncdu(st) = &mut self.mode else {
-            return false;
-        };
-        if !st
-            .job
-            .as_ref()
-            .is_some_and(std::thread::JoinHandle::is_finished)
-        {
-            return false;
-        }
-        let Some(job) = st.job.take() else {
-            return false;
-        };
-        match job.join() {
-            Ok(root) => st.scanned(root),
-            // a failed rescan keeps the old tree
-            Err(_) if st.splice.is_some() => {
-                st.splice = None;
-                if let Mode::Ncdu(st) =
-                    mem::replace(&mut self.mode, Mode::error("Dir Size scan failed.".into()))
-                {
-                    self.ncdu = Some(st);
-                }
-            }
-            Err(_) => self.mode = Mode::error("Dir Size scan failed.".into()),
-        }
-        true
-    }
-
-    /// Collect a finished worker result.
-    pub fn tick(&mut self) {
-        self.free_tick();
-        self.watch_tick();
-        // dialogs keep a pending listing waiting so its error cannot replace them
-        if matches!(self.mode, Mode::Normal) {
-            // hidden tabs too: a disconnect drops the session only once its listing is applied
-            let tabs = self.tabs.iter_mut().flatten();
-            for p in self.panels.iter_mut().chain(tabs) {
-                if let Some(Err(e)) = p.poll() {
-                    self.mode = Mode::error(e.to_string());
-                }
-            }
-        }
-        if matches!(self.mode, Mode::Normal)
-            && let Some(st) = self.ncdu.take()
-        {
-            self.mode = Mode::Ncdu(st);
-        }
-        if matches!(self.mode, Mode::Normal)
-            && let Some(f) = self.found.take()
-        {
-            self.mode = Mode::Found(f);
-        }
-        self.popular_tick();
-        self.update_tick();
-        if matches!(self.mode, Mode::Normal)
-            && let Some(setup) = self.sync_again.take()
-        {
-            self.sync_spawn(setup);
-        }
-        if matches!(self.mode, Mode::Sync(_)) {
-            return self.sync_tick();
-        }
-        self.dir_job_tick();
-        if self.view_tmp.is_some() && !matches!(self.mode, Mode::View { .. }) {
-            self.view_tmp = None;
-        }
-        // Dir Size comes back right after the editor closes, so it ends the remote edit too
-        if self.edit_remote.is_some() && matches!(self.mode, Mode::Normal | Mode::Ncdu(_)) {
-            self.edit_remote = None;
-        }
-        if matches!(self.mode, Mode::Connecting(_)) {
-            return self.connect_tick();
-        }
-        if matches!(self.mode, Mode::ConnPick(_)) {
-            return self.conn_pick_tick();
-        }
-        if let Mode::Found(f) = &mut self.mode {
-            f.pump();
-            return self.branch_tick();
-        }
-        if let Mode::Top(p) = &mut self.mode
-            && let Some(e) = p.tick()
-        {
-            self.mode = Mode::error(format!("Processes: {e}"));
-            return;
-        }
-        if self.ncdu_job_tick() {
-            return;
-        }
-        if matches!(self.mode, Mode::Xfer(_)) {
-            return self.xfer_tick();
-        }
-        let Mode::Work(job) = &self.mode else {
-            return;
-        };
-        let done = match job.rx.try_recv() {
-            Err(TryRecvError::Empty) => return,
-            Ok(done) => done,
-            Err(TryRecvError::Disconnected) => {
-                self.rename_running = None;
-                self.mode = Mode::error("worker thread failed".into());
-                return;
-            }
-        };
-        let (exit, path) = (job.exit, job.path.clone());
-        self.mode = Mode::Normal;
-        match done {
-            Done::Listed(side, Ok(archive)) => self.panels[side].open_archive(archive),
-            Done::Fetched(r, remote, Ok((tmp, file))) => {
-                self.edit_remote = Some((r, remote, tmp));
-                self.edit_path(file);
-            }
-            Done::Fetched(_, _, Err(Error::Cancelled)) => {}
-            Done::Fetched(_, remote, Err(e)) => {
-                self.mode = Mode::error(format!("{}: {e}", remote.display()))
-            }
-            Done::Extracted(Ok((tmp, file))) => match Viewer::open(&file) {
-                Ok(view) => {
-                    self.view_tmp = Some(tmp);
-                    self.mode = Mode::View {
-                        title: path.display().to_string(),
-                        view,
-                    };
-                }
-                Err(e) => self.mode = Mode::error(format!("{}: {e}", path.display())),
-            },
-            Done::Listed(_, Err(Error::Cancelled)) | Done::Extracted(Err(Error::Cancelled)) => {}
-            Done::Listed(_, Err(e)) | Done::Extracted(Err(e)) => {
-                self.mode = Mode::error(format!("{}: {e}", path.display()))
-            }
-            Done::Loaded(Ok(editor)) => {
-                self.mode = Mode::Edit {
-                    editor,
-                    error: None,
-                }
-            }
-            Done::Loaded(Err(Error::Binary)) => self.open_viewer(path),
-            Done::Loaded(Err(Error::Cancelled)) => {}
-            Done::Loaded(Err(e)) => self.mode = Mode::error(e.to_string()),
-            Done::HostFiles(Some(host)) => self.paste_with(host),
-            Done::HostFiles(None) => {}
-            Done::Props(result) | Done::Packed(result) => {
-                let error = result.err().filter(|e| !matches!(e, Error::Cancelled));
-                self.finish(error.map(|e| e.to_string()));
-            }
-            Done::Saved(editor, result) => self.saved(editor, result, exit),
-        }
     }
 }
 

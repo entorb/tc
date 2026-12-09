@@ -1,0 +1,120 @@
+//! Hand files to the desktop, a terminal or an editor; create new files.
+
+use super::{App, Mode, READ_ONLY, REMOTE};
+use std::ffi::{OsStr, OsString};
+use std::path::{Path, PathBuf};
+use tc_core::archive::Format;
+use tc_core::cmdline::{self, LineEdit};
+use tc_core::ops;
+
+impl App {
+    /// Regular file under the cursor that Enter hands to the desktop (archives open in the panel).
+    pub(super) fn default_open(&self) -> Option<PathBuf> {
+        self.current_file().filter(|p| Format::detect(p).is_none())
+    }
+
+    /// Start the default application detached; `xdg-open` and friends return at once.
+    pub(super) fn open_default(&mut self, path: PathBuf) {
+        let cwd = path.parent().filter(|d| !d.as_os_str().is_empty());
+        self.spawn_detached(&path, cmdline::open_command, cwd);
+    }
+
+    /// F3 on media and office files: the host's quick preview.
+    pub(super) fn open_preview(&mut self, path: PathBuf) {
+        let cwd = path.parent().filter(|d| !d.as_os_str().is_empty());
+        self.spawn_detached(&path, cmdline::view_command, cwd);
+    }
+
+    pub(super) fn spawn_detached(
+        &mut self,
+        path: &Path,
+        command: fn(&Path) -> std::process::Command,
+        cwd: Option<&Path>,
+    ) {
+        use std::process::Stdio;
+        let mut c = command(path);
+        if let Some(dir) = cwd {
+            c.current_dir(dir);
+        }
+        let spawned = c
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .spawn();
+        if let Err(e) = spawned {
+            self.mode = Mode::error(format!("{}: {e}", path.display()));
+        }
+    }
+
+    /// Ctrl+O: system terminal in the active local directory, detached and reaped in the background.
+    pub(super) fn start_terminal(&mut self) {
+        use std::process::Stdio;
+        let panel = &self.panels[self.active];
+        if panel.remote().is_some() || panel.archive().is_some() || panel.is_virtual() {
+            self.mode = Mode::error("Terminal: local directories only.".into());
+            return;
+        }
+        let Some(mut cmd) = cmdline::terminal_command(panel.path()) else {
+            self.mode = Mode::error("Terminal: no terminal emulator found (set $TERMINAL).".into());
+            return;
+        };
+        match cmd
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .spawn()
+        {
+            Ok(mut child) => {
+                std::thread::spawn(move || child.wait());
+            }
+            Err(e) => self.mode = Mode::error(format!("Terminal: {e}")),
+        }
+    }
+
+    fn ensure_local_writable(&mut self) -> bool {
+        let panel = &self.panels[self.active];
+        if panel.archive().is_some() {
+            self.mode = Mode::error(READ_ONLY.into());
+            return false;
+        }
+        if panel.remote().is_some() {
+            self.mode = Mode::error(REMOTE.into());
+            return false;
+        }
+        true
+    }
+
+    /// Shift+F3: ask for a new file name (empty prompt).
+    pub(super) fn new_file_prompt(&mut self) {
+        if self.ensure_local_writable() {
+            self.mode = Mode::NewFile(LineEdit::default());
+        }
+    }
+
+    /// Create `name` unless it exists (never truncates), then edit it in the internal editor.
+    pub(super) fn new_file(&mut self, name: &str) {
+        let dir = self.panels[self.active].path().to_owned();
+        let path = dir.join(name);
+        if name.is_empty() || path.is_dir() {
+            return;
+        }
+        if std::fs::symlink_metadata(&path).is_err() {
+            if let Err(e) = ops::touch(&dir, &OsString::from(name)) {
+                self.mode = Mode::error(e.to_string());
+                return;
+            }
+            self.finish(None);
+            self.panels[self.active].focus(OsStr::new(name));
+        }
+        self.edit_path(path);
+    }
+
+    /// Shift+F4: edit the cursor file in the external editor.
+    pub(super) fn external_edit_current(&mut self) {
+        if self.ensure_local_writable()
+            && let Some(path) = self.current_file()
+        {
+            self.external_edit(path);
+        }
+    }
+}
