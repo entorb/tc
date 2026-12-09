@@ -134,7 +134,8 @@ Ctrl+F          find files (also Alt+F7)
 Alt+F7          find files
 Ctrl+E          synchronize directories (left / right panel)
 :               command line (Up/Down: earlier commands);
-                Ctrl+C copy, Ctrl+X cut, Ctrl+V paste
+                Ctrl+C copy, Ctrl+X cut, Ctrl+V paste,
+                Ctrl+O / Terminal button: terminal here
 Alt+F8          command line with the last command
 Ctrl+O          open a terminal in this directory (local panels only)
 

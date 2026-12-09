@@ -179,6 +179,13 @@ pub(super) fn cmdline(ui: &mut Ui, app: &mut App) {
         if let Mode::Cmd(l) = &app.mode {
             line_edit(ui, l);
         }
-        ui.allocate_space(egui::vec2(ui.available_width(), 0.0));
+        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+            let r = ui.add(Button::new("Terminal").sense(Sense::CLICK));
+            if r.on_hover_text("Ctrl+O: open a terminal in this directory")
+                .clicked()
+            {
+                app.on_key(KeyEvent::new(KeyCode::Char('o'), KeyModifiers::CONTROL));
+            }
+        });
     });
 }

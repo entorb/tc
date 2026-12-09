@@ -1,7 +1,7 @@
 //! Command line: history, run in the main loop, reload after.
 
 use super::{App, Mode, Ncdu, edit_key};
-use crate::{KeyCode, KeyEvent};
+use crate::{KeyCode, KeyEvent, KeyModifiers};
 use std::path::PathBuf;
 use tc_core::cmdline::{self, LineEdit};
 
@@ -12,6 +12,13 @@ impl App {
             KeyCode::Enter => return self.run_cmd(&l.text),
             KeyCode::Up => l.prev(&self.history),
             KeyCode::Down => l.next(&self.history),
+            // Dir Size has its own directory: the panel terminal would open elsewhere
+            KeyCode::Char('o')
+                if key.modifiers.contains(KeyModifiers::CONTROL) && self.ncdu.is_none() =>
+            {
+                self.mode = Mode::Cmd(l);
+                return self.start_terminal();
+            }
             _ => {
                 edit_key(&mut l, key);
             }
