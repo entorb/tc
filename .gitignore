@@ -3,6 +3,7 @@
 /.ryl_cache/
 /cspell-words-missing.txt
 /node_modules/
+/semantic-review/
 /target/
 /templates/
 /tmp/
