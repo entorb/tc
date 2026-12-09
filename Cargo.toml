@@ -6,6 +6,12 @@ resolver = "3"
 [workspace.lints.clippy]
 cognitive_complexity = "warn"
 redundant_closure_for_method_calls = "warn"
+wildcard_imports = "warn"
+unwrap_used = "warn"
+expect_used = "warn"
+panic = "warn"
+undocumented_unsafe_blocks = "warn"
+disallowed_methods = "warn"
 
 [profile.release]
 strip = true

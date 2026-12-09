@@ -1,4 +1,6 @@
 //! In-memory [`Remote`] for tests.
+// test double: a poisoned lock means a test already panicked
+#![allow(clippy::unwrap_used)]
 use std::collections::BTreeMap;
 use std::io::{self, Read, Write};
 use std::sync::Arc;

@@ -1,2 +1,13 @@
 # SonarQube rust:S3776 allows 30
 cognitive-complexity-threshold = 30
+allow-unwrap-in-tests = true
+allow-expect-in-tests = true
+allow-panic-in-tests = true
+disallowed-methods = [
+    { path = "ureq::Agent::config_builder", reason = "use tc_remote::update::agent() (proxy, OS certs)" },
+    { path = "ureq::Agent::new_with_defaults", reason = "use tc_remote::update::agent() (proxy, OS certs)" },
+    { path = "ureq::Agent::new_with_config", reason = "use tc_remote::update::agent() (proxy, OS certs)" },
+    { path = "ureq::get", reason = "use tc_remote::update::agent() (proxy, OS certs)" },
+    { path = "ureq::post", reason = "use tc_remote::update::agent() (proxy, OS certs)" },
+    { path = "std::ptr::eq", reason = "const addresses are not stable: compare by content" },
+]

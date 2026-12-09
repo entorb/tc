@@ -251,7 +251,8 @@ mod tests {
     }
 }
 
-#[cfg(all(test, unix))]
+#[cfg(test)]
+#[cfg(unix)]
 mod unix_tests {
     use super::{Change, Error, apply, info, resolve_group, resolve_user};
     use std::fs;

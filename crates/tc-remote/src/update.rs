@@ -21,6 +21,7 @@ pub fn latest_tag() -> Result<String> {
 }
 
 /// HTTPS client through the corporate proxy, 10 s timeout; also carries crash reports.
+#[allow(clippy::disallowed_methods)] // the one place that builds an agent
 pub fn agent() -> ureq::Agent {
     ureq::Agent::config_builder()
         .timeout_global(Some(Duration::from_secs(10)))
