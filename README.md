@@ -111,7 +111,7 @@ Adding features of
 ![Editor](screenshots/editor.png)
 
 - Viewer `F3`: stream supports huge files: search, go to line, hex view (`h`), encodings
-- Editor `F4`: syntax colors for common languages, minor format on save
+- Editor `F4` (new file `Shift+F3`): syntax colors for common languages, minor format on save
 - External editor `Shift+F4`: VS Code by default
 
 ### Inline help `F1`

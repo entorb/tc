@@ -19,16 +19,15 @@ Layers flow inward: front ends and backends depend on core, never the reverse.
 - `crates/tc-remote`: SFTP / FTP / FTPS backends implementing `tc-core` VFS.
 - `crates/tc-gui`: the egui app, binary `tc`. Library part: UI state (`app.rs` `Mode` state machine, `app/<feature>.rs`, `fmt.rs` help and rendering helpers), no drawing. Binary part: drawing, mouse and toolbar (`draw.rs` + `draw/<screen>.rs`, `keys.rs`).
 
-Before editing a crate, read its `AGENTS.md` (`crates/tc-core/AGENTS.md`, `crates/tc-gui/AGENTS.md`): UI pitfalls, UI checks and the UI feature checklist live in the tc-gui one.
+Before editing a crate, read its `AGENTS.md` (`crates/tc-core/AGENTS.md`, `crates/tc-gui/AGENTS.md`, `crates/tc-remote/AGENTS.md`): UI pitfalls, UI checks and the UI feature checklist live in the tc-gui one, remote pitfalls and `live_*` tests in the tc-remote one.
 
 ## Known Pitfalls
 
 Each of these shipped as a bug once.
 
-- HTTP calls (update check, Sentry, any new one): build the client with `tc_remote::update::agent()` (corporate proxy from `HTTPS_PROXY` or Windows Internet Options, OS cert store); never a bare `ureq::Agent` or another HTTP crate.
+- HTTP calls (update check, Sentry, any new one): build the client with `tc_remote::update::agent()` (corporate proxy from `HTTPS_PROXY` or Windows Internet Options, OS cert store); never another HTTP crate (bare `ureq` agents are a clippy `disallowed_methods` error).
 - Config files: write through `hotlist::save` (atomic, 0600, follows symlinks); never `fs::write`.
-- Temp names: `.tc-tmp-*`; never remove a temp file tc did not create (remote overwrite spares foreign ones).
-- FTP has no exclusive create: refuse writes when the target listing fails instead of risking an overwrite.
+- Temp names: `.tc-tmp-*`; never remove a temp file tc did not create.
 - Child processes (external editor, `ssh`, clipboard tools): wait or reap them; no zombies.
 - Windows: `fs::rename` refuses to replace a read-only file (git objects); overwrite via `ops::rename_over`. File-op tests run on all three OSes in CI: no `#[cfg(unix)]` on a test unless the API is Unix-only.
 - `#[cfg(unix)]` on a `use` must match every use of the name: an unconditional call needs an unconditional import (`props.rs` `step_key` broke the Windows build), a unix-only use needs the gated one (else unused-import warning). Linux `cargo check` hides both; CI runs Windows.
@@ -49,10 +48,11 @@ Each of these shipped as a bug once.
 
 ### CodeGraph (mandatory)
 
-- `codegraph_explore` also before changing a symbol with callers. Skip it when file and line are already known, and for docs, config and scripts (not indexed).
-- Files over 1000 lines (tc-gui `app.rs`, `app/editor.rs`, `fmt.rs`): read ranges, never whole.
-- Any CodeGraph failure (error, "files changed after last sync", "database disk image is malformed", stale results): run `codegraph sync`, then retry the call once before falling back to grep. Stale lock: `codegraph unlock`. Last resort: `codegraph index`; afterwards check `git status`, it may delete the tracked `codegraph.json` (`git checkout codegraph.json`).
-- Templates: `projectPath: <absolute repo root>/templates/<repo>` (`/code/tc` in the devbox); no index yet: `codegraph init templates/<repo>`. Check how `mc` / `doublecmd` / `krusader` / `yazi` solve a problem before designing ours.
+Tool usage comes with the MCP server; repo specifics:
+
+- Files over 1000 lines: read ranges, never whole.
+- Any failure (error, "files changed after last sync", "database disk image is malformed", stale results): `codegraph sync`, retry once, then grep. Stale lock: `codegraph unlock`. Last resort: `codegraph index`, then `git checkout codegraph.json` if `git status` shows it deleted.
+- Templates: `projectPath: /code/tc/templates/<repo>`; no index yet: `codegraph init templates/<repo>`. Check how `mc` / `doublecmd` / `krusader` / `yazi` solve a problem before designing ours.
 
 ### Context7 (mandatory)
 
@@ -73,8 +73,8 @@ Project `entorb_tc` ([.sonarcloud.properties](.sonarcloud.properties)), scans ev
 ## Rust Conventions
 
 - Edition 2024, stable, Cargo workspace; small crates keep `cargo check` fast.
-- Typed errors in libraries, context-rich at the binary edge. No `unwrap`/`expect`/`panic!` outside tests and commented invariants.
-- No `unsafe` without `// SAFETY:`. Prefer `std` and existing deps; `cargo add`, commit `Cargo.lock`.
+- Typed errors in libraries, context-rich at the binary edge. `unwrap`/`expect`/`panic!` outside tests and `unsafe` without `// SAFETY:` are clippy errors (workspace lints); a real invariant gets a scoped `#[allow]` with a one-line why.
+- Prefer `std` and existing deps; `cargo add`, commit `Cargo.lock`.
 - `Path`/`PathBuf`/`OsStr`, never assume UTF-8 names. Display formatting separate from identity values.
 - Platform code behind `#[cfg(...)]`, one module per concern.
 
@@ -99,7 +99,7 @@ Files and directories can be huge (multi-GB logs, 100k-entry dirs, slow mounts).
 Tests:
 
 - Unit tests for logic a later change could silently break (parsers, sorting, names/paths, file ops, undo, state transitions), next to the code. Behavior, not implementation; skip getters and drawing.
-- Remote backends: every new or changed operation gets an `#[ignore]` `live_*` E2E test in `crates/tc-remote/src/lib.rs` (CI job `e2e`; locally `TC_TEST_SFTP`/`TC_TEST_FTP`/`TC_TEST_PASS`). Cover symlinks (file, dir, dangling, loop), non-UTF-8 and special names, empty and large files, permissions, overwrite, failure cleanup, dropped sessions. `mem` `Remote` is for dependent-crate logic only.
+- Remote backends: every new or changed operation gets a `live_*` E2E test (`crates/tc-remote/AGENTS.md`).
 
 ## Definition of Done
 

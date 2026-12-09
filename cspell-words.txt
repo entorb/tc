@@ -213,6 +213,7 @@ xtwo
 xxhi
 xxyz
 yazi
+zfile
 zstd
 äöüßxyz
 çødé
