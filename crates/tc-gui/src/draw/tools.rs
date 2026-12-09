@@ -4,7 +4,8 @@
 
 use super::dialogs::{FormAct, apply, field_grid, form_row};
 use super::{MUTED, TEXT};
-use eframe::egui::{self, Color32, RichText, TextStyle, Ui, vec2};
+use eframe::egui::{self, Button, Color32, RichText, Sense, TextStyle, Ui, vec2};
+use tc_gui::KeyCode;
 use tc_gui::app::{App, Mode, RenameForm, Sync};
 use tc_gui::fmt;
 
@@ -118,7 +119,18 @@ fn rename_options(ui: &mut Ui, form: &mut RenameForm) -> Option<FormAct> {
     ui.vertical(|ui| {
         panel_head(ui, "Multi-rename", None);
         let changed = form.changed;
-        body = tab_bar(ui, &fmt::RENAME_TABS, form.tab, |t| changed[t]).or_else(|| {
+        let tabs = tab_bar(ui, &fmt::RENAME_TABS, form.tab, |t| changed[t]);
+        let ok = egui::Panel::bottom("rename-ok")
+            .frame(egui::Frame::NONE)
+            .show(ui, |ui| {
+                ui.separator();
+                ui.add(Button::new("OK").sense(Sense::CLICK))
+                    .on_hover_text("Apply rename (Enter / F10)")
+                    .clicked()
+                    .then_some(FormAct::Key(KeyCode::F(10)))
+            })
+            .inner;
+        body = tabs.or(ok).or_else(|| {
             // the Editor takes all the height left; the other tabs scroll
             if form.tab == fmt::RENAME_TABS.len() - 1 {
                 names_editor(ui, form)

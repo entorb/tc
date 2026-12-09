@@ -102,7 +102,7 @@ pub enum Mode {
     Mkdir(LineEdit),
     /// Symlink / hard link (F9 menu): two prompts, target then link path.
     Link(link::LinkAsk),
-    /// Shift+F4: name of the file to create (if missing) and edit externally.
+    /// Shift+F3: name of the file to create (if missing) and edit internally.
     NewFile(LineEdit),
     /// Quick search text (cursor jumps to the next match).
     Search(String),
@@ -186,7 +186,7 @@ pub enum Mode {
 }
 
 enum Done {
-    Listed(tc_core::Result<Archive>),
+    Listed(usize, tc_core::Result<Archive>),
     Extracted(tc_core::Result<(TempDir, PathBuf)>),
     /// Remote file downloaded for the editor: connection, remote path, temp copy.
     Fetched(
@@ -665,7 +665,8 @@ impl App {
             return;
         }
         match key.code {
-            KeyCode::F(4) if shift => self.new_file_prompt(),
+            KeyCode::F(3) if shift => self.new_file_prompt(),
+            KeyCode::F(4) if shift => self.external_edit_current(),
             KeyCode::Null if ctrl || alt || shift => self.keyless_entry(key.modifiers),
             KeyCode::F(6) if shift => self.rename(),
             KeyCode::Enter if alt => self.props_open(),
@@ -807,14 +808,9 @@ impl App {
                 }
             }
             KeyCode::Insert => self.copy_paths(),
-            // Ctrl+Left in the right panel, Ctrl+Right in the left: cursor dir into the other panel
+            // Ctrl+Left in the right panel, Ctrl+Right in the left: cursor dir / archive into the other panel
             KeyCode::Left | KeyCode::Right if (code == KeyCode::Left) == (self.active == 1) => {
-                let panel = &self.panels[self.active];
-                let dir = (panel.current())
-                    .filter(|e| e.is_dir && !e.is_parent() && !panel.is_virtual())
-                    .filter(|_| panel.archive().is_none())
-                    .map_or_else(|| panel.path().to_owned(), |e| panel.path().join(&e.name));
-                self.open_in_other(dir);
+                self.open_cursor_in_other();
             }
             KeyCode::Char('t' | 'w')
             | KeyCode::PageUp
@@ -962,7 +958,7 @@ impl App {
                     .filter(|e| Format::detect(Path::new(&e.name)).is_some())
                     .map(|e| panel.path().join(&e.name));
                 if let Some(file) = archive {
-                    return self.spawn_archive(file);
+                    return self.spawn_archive(self.active, file);
                 }
                 let step =
                     browse_sync::step(panel, code == KeyCode::Enter).filter(|_| self.sync_browse);
@@ -1019,6 +1015,31 @@ impl App {
         let (p, d) = (progress.clone(), dir.clone());
         thread::spawn(move || ops::scan(&[d], &p));
         self.dir_job = Some((side, dir, progress));
+    }
+
+    /// Ctrl+Left in the right panel, Ctrl+Right in the left: open cursor dir or archive
+    /// (or containing dir when inside an archive) in the other panel.
+    fn open_cursor_in_other(&mut self) {
+        let other = 1 - self.active;
+        let panel = &self.panels[self.active];
+        if let Some(arch) = panel.archive() {
+            if let Some(parent) = arch.file.parent() {
+                self.go(other, parent.to_owned());
+            }
+            return;
+        }
+        if panel.remote().is_none()
+            && let Some(entry) = panel.current()
+            && !entry.is_dir
+            && Format::detect(Path::new(&entry.name)).is_some()
+        {
+            let file = panel.path().join(&entry.name);
+            return self.spawn_archive(other, file);
+        }
+        let dir = (panel.current())
+            .filter(|e| e.is_dir && !e.is_parent() && !panel.is_virtual())
+            .map_or_else(|| panel.path().to_owned(), |e| panel.path().join(&e.name));
+        self.open_in_other(dir);
     }
 
     /// Show `path` of the active panel (local or same remote) in the other panel.
@@ -1129,24 +1150,27 @@ impl App {
         }
     }
 
-    /// Shift+F4: ask for a file name, prefilled with the cursor file.
-    fn new_file_prompt(&mut self) {
-        if self.panels[self.active].archive().is_some() {
+    fn ensure_local_writable(&mut self) -> bool {
+        let panel = &self.panels[self.active];
+        if panel.archive().is_some() {
             self.mode = Mode::error(READ_ONLY.into());
-            return;
+            return false;
         }
-        if self.panels[self.active].remote().is_some() {
+        if panel.remote().is_some() {
             self.mode = Mode::error(REMOTE.into());
-            return;
+            return false;
         }
-        let name = self
-            .current_file()
-            .and_then(|p| p.file_name().map(|n| n.to_string_lossy().into_owned()))
-            .unwrap_or_default();
-        self.mode = Mode::NewFile(LineEdit::from(name));
+        true
     }
 
-    /// Create `name` unless it exists (never truncates), then edit it externally.
+    /// Shift+F3: ask for a new file name (empty prompt).
+    fn new_file_prompt(&mut self) {
+        if self.ensure_local_writable() {
+            self.mode = Mode::NewFile(LineEdit::default());
+        }
+    }
+
+    /// Create `name` unless it exists (never truncates), then edit it in the internal editor.
     fn new_file(&mut self, name: &str) {
         let dir = self.panels[self.active].path().to_owned();
         let path = dir.join(name);
@@ -1161,7 +1185,16 @@ impl App {
             self.finish(None);
             self.panels[self.active].focus(OsStr::new(name));
         }
-        self.external_edit(path);
+        self.edit_path(path);
+    }
+
+    /// Shift+F4: edit the cursor file in the external editor.
+    fn external_edit_current(&mut self) {
+        if self.ensure_local_writable()
+            && let Some(path) = self.current_file()
+        {
+            self.external_edit(path);
+        }
     }
 
     /// Pasted text: into the editor or the open prompt.
@@ -1244,12 +1277,12 @@ impl App {
         Some(panel.path().join(&entry.name))
     }
 
-    /// List an archive in a worker thread; `tick` opens it in the active panel.
-    fn spawn_archive(&mut self, file: PathBuf) {
+    /// List an archive in a worker thread; `tick` opens it in `side`.
+    fn spawn_archive(&mut self, side: usize, file: PathBuf) {
         let total = std::fs::metadata(&file).map_or(1, |m| m.len());
         let f = file.clone();
         self.spawn("Listing", file, total, false, move |progress, cancel| {
-            Done::Listed(Archive::open(&f, progress, cancel))
+            Done::Listed(side, Archive::open(&f, progress, cancel))
         });
     }
 
@@ -1416,7 +1449,7 @@ impl App {
         let (exit, path) = (job.exit, job.path.clone());
         self.mode = Mode::Normal;
         match done {
-            Done::Listed(Ok(archive)) => self.panels[self.active].open_archive(archive),
+            Done::Listed(side, Ok(archive)) => self.panels[side].open_archive(archive),
             Done::Fetched(r, remote, Ok((tmp, file))) => {
                 self.edit_remote = Some((r, remote, tmp));
                 self.edit_path(file);
@@ -1435,8 +1468,8 @@ impl App {
                 }
                 Err(e) => self.mode = Mode::error(format!("{}: {e}", path.display())),
             },
-            Done::Listed(Err(Error::Cancelled)) | Done::Extracted(Err(Error::Cancelled)) => {}
-            Done::Listed(Err(e)) | Done::Extracted(Err(e)) => {
+            Done::Listed(_, Err(Error::Cancelled)) | Done::Extracted(Err(Error::Cancelled)) => {}
+            Done::Listed(_, Err(e)) | Done::Extracted(Err(e)) => {
                 self.mode = Mode::error(format!("{}: {e}", path.display()))
             }
             Done::Loaded(Ok(editor)) => {

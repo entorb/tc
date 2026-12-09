@@ -58,8 +58,10 @@ Ctrl+PgDn       next tab
 Ctrl+Tab        next tab
 Ctrl+PgUp       previous tab
 Alt+=           other panel to this directory
-Ctrl+Left       right panel: cursor directory into the left panel
-Ctrl+Right      left panel: cursor directory into the right panel
+Ctrl+Left       right panel: cursor directory / archive into the left
+                panel (inside an archive: its parent directory)
+Ctrl+Right      left panel: cursor directory / archive into the right
+                panel (inside an archive: its parent directory)
 Ctrl+F3         sort by name (Ctrl+F4 ext, F5 date, F6 size;
                 again: reverse)
 Esc             clear filter, leave found list
@@ -138,10 +140,10 @@ Ctrl+O          open a terminal in this directory (local panels only)
 
 == Files ==
 F3              view (media: preview)
+Shift+F3        create a new file (asks the name) and edit it
 F4              edit (media: default application)
-Shift+F4        edit in external editor (asks the name,
-                creates a missing file); editor not found:
-                opens Settings to set or pick (F2) one
+Shift+F4        edit in external editor; editor not found: opens
+                Settings to set or pick (F2) one
 F5              copy (Windows without symlink rights: directory
                 links become junctions, file links copies)
 Shift+F5        copy the entry in this directory under a new name
@@ -451,7 +453,7 @@ Paste (several lines)  new names, one per line
 Ctrl+Z         undo the last multi-rename (this session)
 
 == Run ==
-Enter / F10     rename and close (the preview shows every new
+Enter / F10 / OK  rename and close (the preview shows every new
                 name; the form stays open on a problem)
 Esc / F9        cancel";
 pub const HELP_LISTS: &str = "\

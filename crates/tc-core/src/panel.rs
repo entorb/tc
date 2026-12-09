@@ -326,6 +326,10 @@ impl Panel {
 
     /// Show the root of `archive` (read-only); leaving it with ".." returns to the containing directory.
     pub fn open_archive(&mut self, archive: Archive) {
+        if let Some(dir) = archive.file.parent() {
+            self.local = dir.to_owned();
+        }
+        self.remote = None;
         self.archive = Some((Arc::new(archive), String::new()));
         self.show_archive();
     }

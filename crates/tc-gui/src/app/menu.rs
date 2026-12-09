@@ -104,9 +104,10 @@ pub const FOOTER: [(&str, KeyCode, KeyModifiers); 10] = [
 
 /// Shift alternates of footer buttons; shown while Shift is held. Panels have all, Dir Size
 /// only the first ([`NCDU_SHIFT`]).
-pub(super) const SHIFT_FOOTER: [(&str, KeyCode, KeyModifiers); 5] = [
+pub(super) const SHIFT_FOOTER: [(&str, KeyCode, KeyModifiers); 6] = [
     ("S-F4 Ext edit", KeyCode::F(4), KeyModifiers::SHIFT),
     ("S-F2 Compare", KeyCode::F(2), KeyModifiers::SHIFT),
+    ("S-F3 New file", KeyCode::F(3), KeyModifiers::SHIFT),
     ("S-F5 Copy here", KeyCode::F(5), KeyModifiers::SHIFT),
     ("S-F6 Rename", KeyCode::F(6), KeyModifiers::SHIFT),
     ("S-F8 Del perm", KeyCode::F(8), KeyModifiers::SHIFT),
@@ -132,6 +133,7 @@ pub const MENUS: [(&str, &[MenuItem]); 5] = [
         "File",
         &[
             ("View                F3", KeyCode::F(3), N),
+            ("New file            Shift+F3", KeyCode::F(3), S),
             ("Edit                F4", KeyCode::F(4), N),
             ("Edit external       Shift+F4", KeyCode::F(4), S),
             ("Copy                F5", KeyCode::F(5), N),

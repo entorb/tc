@@ -426,3 +426,139 @@ fn idle_app_ticks_once_a_second() {
     }
     assert_eq!(app.tick_interval(), std::time::Duration::from_secs(60));
 }
+
+#[test]
+fn ctrl_arrow_opens_archive_and_leaves_archive_to_parent_in_other_panel() {
+    use std::io::Write;
+    let (left, right) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+    let file = std::fs::File::create(left.path().join("a.zip")).unwrap();
+    let mut z = tc_core_zip(file);
+    z.0.start_file("d/f.txt", z.1).unwrap();
+    z.0.write_all(b"hi").unwrap();
+    z.0.finish().unwrap();
+
+    let mut app = two_panels(left.path(), right.path());
+    let mem = tc_core::vfs::mem::Mem::new();
+    app.panels[1].open_remote(mem, "/".into()).unwrap();
+    settle(&mut app);
+    assert!(app.panels[1].remote().is_some());
+
+    // Archive selected in left panel: Ctrl+Right opens it in the right panel and drops remote
+    key(&mut app, KeyCode::Down); // a.zip
+    with(&mut app, KeyCode::Right, KeyModifiers::CONTROL);
+    wait(&mut app);
+    assert_eq!(app.active, 0);
+    assert!(app.panels[1].archive().is_some());
+    assert!(app.panels[1].remote().is_none());
+
+    // Inside archive root (cursor on ".."): Ctrl+Left opens parent OS dir in left panel
+    app.active = 1;
+    app.go(0, right.path().to_owned());
+    settle(&mut app);
+    assert_eq!(app.panels[1].current().unwrap().name, "..");
+    with(&mut app, KeyCode::Left, KeyModifiers::CONTROL);
+    settle(&mut app);
+    assert_eq!(app.panels[0].path(), left.path());
+
+    // Inside archive subfolder (cursor on ".." and on file): Ctrl+Left opens parent OS dir too
+    key(&mut app, KeyCode::Down); // d
+    key(&mut app, KeyCode::Enter);
+    app.go(0, right.path().to_owned());
+    settle(&mut app);
+    with(&mut app, KeyCode::Left, KeyModifiers::CONTROL);
+    settle(&mut app);
+    assert_eq!(app.panels[0].path(), left.path());
+
+    key(&mut app, KeyCode::Down); // f.txt
+    app.go(0, right.path().to_owned());
+    settle(&mut app);
+    with(&mut app, KeyCode::Left, KeyModifiers::CONTROL);
+    settle(&mut app);
+    assert_eq!(app.panels[0].path(), left.path());
+
+    // Archive selected in right panel: Ctrl+Left opens it in the left panel
+    app.active = 1;
+    app.go(1, left.path().to_owned());
+    settle(&mut app);
+    key(&mut app, KeyCode::Down); // a.zip
+    with(&mut app, KeyCode::Left, KeyModifiers::CONTROL);
+    wait(&mut app);
+    assert_eq!(app.active, 1);
+    assert!(app.panels[0].archive().is_some());
+}
+
+#[test]
+fn shift_f3_creates_file_in_internal_editor_and_shift_f4_edits_externally() {
+    use std::io::Write;
+    let dir = tempfile::tempdir().unwrap();
+    std::fs::write(dir.path().join("keep.txt"), "hello").unwrap();
+    let zfile = std::fs::File::create(dir.path().join("a.zip")).unwrap();
+    let mut z = tc_core_zip(zfile);
+    z.0.start_file("x.txt", z.1).unwrap();
+    z.0.write_all(b"x").unwrap();
+    z.0.finish().unwrap();
+
+    let mut app = two_panels(dir.path(), dir.path());
+    app.editor = PathBuf::new();
+    settle(&mut app);
+
+    // Shift+F3 prompts with an empty name and opens the created file in the internal editor
+    with(&mut app, KeyCode::F(3), KeyModifiers::SHIFT);
+    assert!(matches!(&app.mode, Mode::NewFile(l) if l.text.is_empty()));
+    type_text(&mut app, "created.txt");
+    wait(&mut app);
+    assert!(dir.path().join("created.txt").is_file());
+    assert!(matches!(app.mode, Mode::Edit { .. }));
+    assert_eq!(app.panels[0].current().unwrap().name, "created.txt");
+    key(&mut app, KeyCode::Esc);
+
+    // Shift+F3 with an existing file name never truncates it
+    with(&mut app, KeyCode::F(3), KeyModifiers::SHIFT);
+    type_text(&mut app, "keep.txt");
+    wait(&mut app);
+    assert!(matches!(app.mode, Mode::Edit { .. }));
+    assert_eq!(rows(&mut app), ["hello"]);
+    key(&mut app, KeyCode::Esc);
+
+    // Shift+F4 on ".." does nothing; on a file calls external_edit directly (empty editor -> Settings)
+    app.panels[0].set_cursor(0);
+    with(&mut app, KeyCode::F(4), KeyModifiers::SHIFT);
+    assert!(matches!(app.mode, Mode::Normal));
+    let keep_row = app.panels[0]
+        .entries()
+        .iter()
+        .position(|e| e.name == "keep.txt")
+        .unwrap();
+    app.panels[0].set_cursor(keep_row);
+    with(&mut app, KeyCode::F(4), KeyModifiers::SHIFT);
+    assert!(matches!(app.mode, Mode::Settings(_)));
+    key(&mut app, KeyCode::Esc);
+
+    // Archive: both Shift+F3 and Shift+F4 report read-only
+    let zip_row = app.panels[0]
+        .entries()
+        .iter()
+        .position(|e| e.name == "a.zip")
+        .unwrap();
+    app.panels[0].set_cursor(zip_row);
+    key(&mut app, KeyCode::Enter);
+    wait(&mut app);
+    for f in [3, 4] {
+        with(&mut app, KeyCode::F(f), KeyModifiers::SHIFT);
+        assert!(matches!(&app.mode, Mode::Message(m) if m == READ_ONLY));
+        key(&mut app, KeyCode::Esc);
+    }
+
+    // Remote: both Shift+F3 and Shift+F4 report remote error
+    let mem = tc_core::vfs::mem::Mem::new();
+    mem.put("/f.txt", b"hi");
+    app.panels[1].open_remote(mem, "/".into()).unwrap();
+    settle(&mut app);
+    app.active = 1;
+    key(&mut app, KeyCode::Down);
+    for f in [3, 4] {
+        with(&mut app, KeyCode::F(f), KeyModifiers::SHIFT);
+        assert!(matches!(&app.mode, Mode::Message(m) if m == REMOTE));
+        key(&mut app, KeyCode::Esc);
+    }
+}

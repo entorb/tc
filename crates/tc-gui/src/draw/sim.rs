@@ -599,3 +599,62 @@ fn click_beside_menu_closes_it() {
     click(&mut app, &mut look, title);
     assert!(matches!(app.mode, Mode::Menu(4, 0)));
 }
+
+#[test]
+/// Multi-rename shows an OK button across tabs (including Editor) that applies the rename on click.
+fn multi_rename_ok_button_applies_from_any_tab() {
+    let tmp = tempfile::tempdir().unwrap();
+    std::fs::write(tmp.path().join("a.txt"), "").unwrap();
+    let open = || Panel::open(tmp.path()).unwrap();
+    let mut app = App::new(open(), open());
+    let (ctx, mut look) = (egui::Context::default(), Look::default());
+    let click = |app: &mut App, look: &mut Look, pos: egui::Pos2| {
+        let button = |pressed| Event::PointerButton {
+            pos,
+            button: egui::PointerButton::Primary,
+            pressed,
+            modifiers: Modifiers::NONE,
+        };
+        frame(&ctx, app, look, vec![Event::PointerMoved(pos)]);
+        frame(&ctx, app, look, vec![button(true)]);
+        frame(&ctx, app, look, vec![button(false)]);
+    };
+    frame(
+        &ctx,
+        &mut app,
+        &mut look,
+        vec![press(Key::ArrowDown, Modifiers::NONE)],
+    );
+    frame(
+        &ctx,
+        &mut app,
+        &mut look,
+        vec![press(Key::M, Modifiers::CTRL)],
+    );
+    let shown = frame(&ctx, &mut app, &mut look, vec![]);
+    assert!(shown.contains("OK\n"), "{shown}");
+    let select_all = Modifiers {
+        ctrl: true,
+        command: true,
+        ..Modifiers::NONE
+    };
+    frame(&ctx, &mut app, &mut look, vec![press(Key::A, select_all)]);
+    frame(&ctx, &mut app, &mut look, vec![Event::Text("b".into())]);
+    // Switch to the Editor tab and verify OK is still visible and clickable
+    frame(
+        &ctx,
+        &mut app,
+        &mut look,
+        vec![press(Key::F6, Modifiers::NONE)],
+    );
+    let shown = frame(&ctx, &mut app, &mut look, vec![]);
+    assert!(shown.contains("OK\n"), "{shown}");
+    let ok = text_rect(&ctx, &mut app, &mut look, "OK").center();
+    click(&mut app, &mut look, ok);
+    while !matches!(app.mode, Mode::Normal) {
+        app.tick();
+        std::thread::sleep(std::time::Duration::from_millis(1));
+    }
+    assert!(tmp.path().join("b.txt").is_file());
+    assert!(!tmp.path().join("a.txt").exists());
+}

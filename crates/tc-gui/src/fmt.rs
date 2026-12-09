@@ -281,7 +281,7 @@ pub fn dialog(app: &App) -> Option<Dialog<'_>> {
         Mode::Mkdir(l) => edit("Make directory", "", l, OK_CANCEL),
         Mode::Link(a) => edit(a.title(), "", &a.line, OK_CANCEL),
         Mode::NewFile(l) => edit(
-            "New file (created if missing, opened in editor)",
+            "New file (created if missing, opened in internal editor)",
             "",
             l,
             OK_CANCEL,
