@@ -53,8 +53,10 @@ Adding features of
 ![Dir Size](screenshots/ncdu.png)
 
 - locate biggest files and directories
-- table and cluster map
+- measured by bytes or file count
 - local or via SSH
+- table and cluster map
+- delete: file or its directory
 
 ### Processes Manager (`top`) `CTRL+P`
 
