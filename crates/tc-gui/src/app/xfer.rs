@@ -591,11 +591,11 @@ impl App {
                     self.file_clip = None;
                 }
                 if let Some(st) = &mut self.ncdu
-                    && let Some((names, count)) = st.deleting.take()
+                    && let Some((at, names, count)) = st.deleting.take()
                 {
                     // whatever the error: what was deleted leaves the tree
                     let n = count.load(Ordering::Relaxed).min(names.len());
-                    st.drop_names(&names[..n]);
+                    st.drop_names(&at, &names[..n]);
                 }
                 self.finish(error);
             }

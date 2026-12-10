@@ -12,11 +12,14 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::thread;
 use tc_core::cmdline::{self, LineEdit};
+use tc_core::edit::human;
 use tc_core::ncdu::treemap::{self, Tile};
 use tc_core::ncdu::{self, Node};
 use tc_core::ops;
 use tc_core::panel::Entry;
 use tc_core::vfs::{self, Remote, Side};
+
+type Deletion = (Vec<usize>, Vec<OsString>, Arc<AtomicUsize>);
 
 /// Dir Size: the scanned tree and the directory being browsed.
 pub struct Ncdu {
@@ -36,13 +39,18 @@ pub struct Ncdu {
     /// Running scan; `root` is empty until it finishes.
     pub(in crate::app) job: Option<thread::JoinHandle<Node>>,
     pub progress: Arc<ops::Progress>,
-    /// Delete question for the selected entry, shown while set.
+    /// Delete question, shown while set.
     pub confirm: Option<String>,
+    /// Treemap tile last clicked: child indices below the browsed directory. Any key drops it.
+    pub(in crate::app) pick: Option<Vec<usize>>,
+    /// Entry (child indices from `root`) the delete acts on instead of marks / cursor.
+    pub(in crate::app) target: Option<Vec<usize>>,
+    /// `confirm` asks whether `target` or its directory is meant.
+    pub(in crate::app) choosing: bool,
     /// Connection of a remote panel the tree was scanned on.
     pub(in crate::app) remote: Option<Arc<dyn Remote>>,
-    /// Names in the browsed directory a running remote delete removes, and how many it has
-    /// deleted so far.
-    pub(in crate::app) deleting: Option<(Vec<OsString>, Arc<AtomicUsize>)>,
+    /// Running delete: directory (child indices from `root`), names in it, how many are gone.
+    pub(in crate::app) deleting: Option<Deletion>,
     /// Marked names of the browsed directory.
     pub(in crate::app) marked: HashSet<OsString>,
     /// Treemap of the browsed directory and the size it was laid out for; cleared by `rebuild`.
@@ -101,36 +109,117 @@ impl Ncdu {
         }
     }
 
-    /// Ask to delete the targets.
+    /// Node at child indices `at` from `root`.
+    fn node(&self, at: &[usize]) -> &Node {
+        at.iter().fold(&self.root, |n, &i| &n.children[i])
+    }
+
+    /// Path on disk of the node at `at`.
+    fn node_path(&self, at: &[usize]) -> PathBuf {
+        let mut p = self.dir.clone();
+        let mut n = &self.root;
+        for &i in at {
+            n = &n.children[i];
+            p.push(&n.name);
+        }
+        p
+    }
+
+    /// Directory and its children a delete acts on: `target`, else [`Ncdu::targets`].
+    fn doomed(&self) -> (Vec<usize>, Vec<usize>) {
+        match self.target.as_deref().and_then(<[usize]>::split_last) {
+            Some((&i, dir)) => (dir.to_vec(), vec![i]),
+            None => (self.path.clone(), self.targets()),
+        }
+    }
+
+    /// Ask to delete the marked / selected entries or `target`.
     pub(in crate::app) fn delete_ask(&mut self) {
-        let dir = self.current();
-        let nodes: Vec<_> = self
-            .targets()
-            .into_iter()
-            .map(|i| &dir.children[i])
-            .collect();
+        let (at, indices) = self.doomed();
+        let dir = self.node(&at);
+        let nodes: Vec<_> = indices.iter().map(|&i| &dir.children[i]).collect();
         if nodes.is_empty() {
             return;
         }
-        let names: Vec<_> = nodes
-            .iter()
-            .take(3)
-            .map(|n| n.name.to_string_lossy())
-            .collect();
+        // a treemap target can be deep down: name it by its full path
+        let names: Vec<_> = match &self.target {
+            Some(t) => vec![self.node_path(t).display().to_string().into()],
+            None => (nodes.iter().take(3))
+                .map(|n| n.name.to_string_lossy())
+                .collect(),
+        };
         let size = nodes.iter().map(|n| n.size).sum();
         let question = delete_question(&names, nodes.len(), Some(size));
         let recursive = nodes.iter().any(|n| n.is_dir);
         self.confirm = Some(delete_text(question, recursive, self.remote.is_some()));
     }
 
-    /// Remove deleted entries of the browsed directory from the tree.
-    pub(in crate::app) fn drop_names(&mut self, names: &[OsString]) {
+    /// Delete the entry of treemap tile `pick`: below the scanned directory ask first
+    /// whether the entry or the directory containing it is meant.
+    pub fn delete_tile(&mut self, pick: &[usize]) {
+        if pick.is_empty() {
+            return;
+        }
+        let at: Vec<usize> = self.path.iter().chain(pick).copied().collect();
+        // the scanned directory itself is never offered
+        self.choosing = at.len() > 1;
+        self.target = Some(at.clone());
+        if !self.choosing {
+            return self.delete_ask();
+        }
+        let (n, dir) = (self.node(&at), &at[..at.len() - 1]);
+        let (one, two) = if n.is_dir {
+            ("Dir", "Parent dir")
+        } else {
+            ("File", "Containing dir")
+        };
+        self.confirm = Some(format!(
+            "Delete which?\n\n{one}: {} ({})\n{two}: {} ({})\n\n[1] {one}   [2] {two}   [Esc] Cancel",
+            self.node_path(&at).display(),
+            human(n.size),
+            self.node_path(dir).display(),
+            human(self.node(dir).size),
+        ));
+    }
+
+    /// Remember the clicked treemap tile for Del / F8, `None` after a click in the list.
+    pub fn set_pick(&mut self, pick: Option<Vec<usize>>) {
+        self.pick = pick;
+    }
+
+    /// The picked tile while the cursor is still on its table row.
+    fn live_pick(&self) -> Option<&Vec<usize>> {
+        (self.pick.as_ref()).filter(|p| p.first().copied() == self.selected_index())
+    }
+
+    /// Tile of the picked entry, for its frame.
+    pub fn picked_tile(&self) -> Option<&Tile> {
+        let pick = self.live_pick()?;
+        let tiles = self.tiles();
+        (0..tiles.len())
+            .filter(|&k| usize::from(tiles[k].depth) + 1 == pick.len())
+            .find(|&k| self.tile_chain(k) == *pick)
+            .map(|k| &tiles[k])
+    }
+
+    /// Remove deleted entries of the directory at `at` from the tree.
+    pub(in crate::app) fn drop_names(&mut self, at: &[usize], names: &[OsString]) {
         for name in names {
-            if let Some(i) = self.current().children.iter().position(|n| &n.name == name) {
-                ncdu::remove(&mut self.root, &self.path, i);
+            let found = self.node(at).children.iter().position(|n| &n.name == name);
+            let Some(i) = found else { continue };
+            // the browsed directory itself can be the one deleted
+            let browsed = self.path.starts_with(at) && self.path.get(at.len()) == Some(&i);
+            ncdu::remove(&mut self.root, at, i);
+            if browsed {
+                self.path.truncate(at.len());
+                self.filter = Filter::default();
+                self.marked.clear();
+                self.resort();
             }
         }
-        self.marked.retain(|m| !names.contains(m));
+        if self.path == at {
+            self.marked.retain(|m| !names.contains(m));
+        }
         self.rebuild();
     }
 
@@ -143,6 +232,7 @@ impl Ncdu {
             .collect();
         self.sel = self.sel.min(self.view.len().saturating_sub(1));
         self.map = None;
+        self.pick = None;
     }
 
     /// Treemap of the browsed directory for a `w`×`h` area; laid out again only after a change.
@@ -173,19 +263,29 @@ impl Ncdu {
     /// Node of the innermost tile at (`x`, `y`) of the last treemap, with its path below the
     /// browsed directory.
     pub fn map_node(&self, x: f32, y: f32) -> Option<(PathBuf, &Node)> {
-        let tiles = self.tiles();
-        let mut chain = Vec::new();
-        let mut up = Some(self.map_hit(x, y)?);
-        while let Some(k) = up {
-            chain.push(tiles[k].child);
-            up = tiles[k].parent;
-        }
         let mut rel = PathBuf::new();
-        let n = chain.iter().rev().fold(self.current(), |n, &i| {
+        let n = (self.map_pick(x, y)?.iter()).fold(self.current(), |n, &i| {
             rel.push(&n.children[i].name);
             &n.children[i]
         });
         Some((rel, n))
+    }
+
+    /// Child indices below the browsed directory of the innermost tile at (`x`, `y`).
+    pub fn map_pick(&self, x: f32, y: f32) -> Option<Vec<usize>> {
+        Some(self.tile_chain(self.map_hit(x, y)?))
+    }
+
+    fn tile_chain(&self, k: usize) -> Vec<usize> {
+        let tiles = self.tiles();
+        let mut chain = Vec::new();
+        let mut up = Some(k);
+        while let Some(k) = up {
+            chain.push(tiles[k].child);
+            up = tiles[k].parent;
+        }
+        chain.reverse();
+        chain
     }
 
     /// Index of the innermost tile at (`x`, `y`) of the last treemap.
@@ -348,6 +448,9 @@ impl App {
             job: Some(job),
             progress,
             confirm: None,
+            pick: None,
+            target: None,
+            choosing: false,
             map: None,
         });
     }
@@ -357,6 +460,8 @@ impl App {
         if st.confirm.is_some() {
             return self.ncdu_confirm_key(st, key.code);
         }
+        let pick = st.live_pick().cloned();
+        st.pick = None;
         if !st.scanning() && st.filter.key(key) {
             st.rebuild();
             self.mode = Mode::Ncdu(st);
@@ -376,7 +481,13 @@ impl App {
             KeyCode::F(3 | 4) => return self.ncdu_open(st, key),
             KeyCode::F(5) => st.rescan(),
             KeyCode::F(8) | KeyCode::Delete | KeyCode::Char('d') => {
-                st.delete_ask();
+                st.target = None;
+                // marks win over the clicked tile
+                let marked = st.shown().any(|n| st.is_marked(n));
+                match pick.filter(|_| !marked) {
+                    Some(p) => st.delete_tile(&p),
+                    None => st.delete_ask(),
+                }
             }
             // Ctrl+Space opened Dir Size, it does not mark
             KeyCode::Char(' ') if key.modifiers.contains(KeyModifiers::CONTROL) => {}
@@ -443,6 +554,25 @@ impl App {
 
     /// Answer to the Dir Size delete question: the entry leaves the tree without a rescan.
     pub(in crate::app) fn ncdu_confirm_key(&mut self, mut st: Ncdu, code: KeyCode) {
+        if st.choosing {
+            match code {
+                KeyCode::Char('1') => {}
+                KeyCode::Char('2') => {
+                    st.target.as_mut().map(Vec::pop);
+                }
+                KeyCode::Char('n' | 'N') | KeyCode::Esc => st.confirm = None,
+                _ => {
+                    self.mode = Mode::Ncdu(st);
+                    return;
+                }
+            }
+            st.choosing = false;
+            if st.confirm.is_some() {
+                st.delete_ask();
+            }
+            self.mode = Mode::Ncdu(st);
+            return;
+        }
         let to_trash = match code {
             // no trash on remote panels
             KeyCode::Char('y' | 'Y') | KeyCode::Enter if st.remote.is_none() => true,
@@ -458,12 +588,14 @@ impl App {
             }
         };
         st.confirm = None;
-        let dir = st.path();
-        let names: Vec<OsString> = (st.targets().into_iter())
-            .map(|i| st.current().children[i].name.clone())
+        let (at, indices) = st.doomed();
+        st.target = None;
+        let dir = st.node_path(&at);
+        let names: Vec<OsString> = (indices.into_iter())
+            .map(|i| st.node(&at).children[i].name.clone())
             .collect();
         let count = Arc::new(AtomicUsize::new(0));
-        st.deleting = Some((names.clone(), count.clone()));
+        st.deleting = Some((at, names.clone(), count.clone()));
         let side = st.remote.clone().map_or(Side::Local, Side::Remote);
         self.ncdu = Some(st);
         let paths: Vec<PathBuf> = names.iter().map(|n| dir.join(n)).collect();
@@ -880,6 +1012,45 @@ mod tests {
         assert_eq!(top(&app), "a"); // back in Dir Size after the viewer
         key(&mut app, KeyCode::F(10));
         assert!(matches!(app.mode, Mode::Normal) && !app.quit);
+    }
+
+    #[test]
+    fn ncdu_treemap_delete_asks_entry_or_its_dir() {
+        let tmp = tempfile::tempdir().unwrap();
+        let sub = tmp.path().join("d").join("e");
+        std::fs::create_dir_all(&sub).unwrap();
+        std::fs::write(sub.join("x"), "x".repeat(10)).unwrap();
+        std::fs::write(sub.join("y"), "x").unwrap();
+        std::fs::write(tmp.path().join("d").join("keep"), "x").unwrap();
+        let mut app = ncdu_app(tmp.path());
+        let st = |app: &mut App, f: &dyn Fn(&mut super::Ncdu)| {
+            let Mode::Ncdu(st) = &mut app.mode else {
+                panic!("not in ncdu")
+            };
+            f(st);
+        };
+        // d/e/x clicked in the treemap: Del asks, 1 = the file
+        st(&mut app, &|s| s.set_pick(Some(vec![0, 0, 0])));
+        key(&mut app, KeyCode::Delete);
+        st(&mut app, &|s| assert!(s.choosing));
+        key(&mut app, KeyCode::Char('p')); // not an answer yet
+        key(&mut app, KeyCode::Char('1'));
+        key(&mut app, KeyCode::Char('p'));
+        wait(&mut app);
+        app.tick();
+        assert!(!sub.join("x").exists() && sub.join("y").exists());
+        st(&mut app, &|s| assert_eq!(s.root.size, 2));
+        // inside d, right click on e: 2 = the browsed directory d, view goes up
+        key(&mut app, KeyCode::Enter);
+        st(&mut app, &|s| s.delete_tile(&[0]));
+        key(&mut app, KeyCode::Char('2'));
+        key(&mut app, KeyCode::Char('p'));
+        wait(&mut app);
+        app.tick();
+        assert!(!tmp.path().join("d").exists() && tmp.path().exists());
+        st(&mut app, &|s| {
+            assert_eq!((s.path(), s.root.size), (s.dir.clone(), 0));
+        });
     }
 
     /// Dir Size on a remote panel: scan, view, `:` over ssh and permanent delete.

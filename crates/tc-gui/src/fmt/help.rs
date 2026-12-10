@@ -203,7 +203,8 @@ scanned / discovered directories.
 Windows from 700 px wide show a treemap right of the list: tiles
 sized by bytes, colored by file type; click selects,
 double-click opens a directory; hover shows path, size
-and file count of any tile.
+and file count of any tile. Right-click deletes the tile
+under the pointer (see Del).
 
 == Move ==
 Up/Down         move cursor
@@ -230,6 +231,10 @@ Insert / Space  mark entry, move down
 F8 / Del / d    delete marked entries, else the selected one,
                 tree updates without rescan:
                 y / Enter trash, p permanent, n / Esc cancel
+                After a treemap click (white frame) or on
+                right-click, first asks: 1 the file / dir of
+                the tile, 2 the directory containing it (never
+                the scanned directory). Marks win over a click
 :               command line in this directory
 Esc / q / F10   close (while scanning: cancel)";
 pub const HELP_SYNC: &str = "\

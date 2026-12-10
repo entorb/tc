@@ -141,8 +141,16 @@ pub(super) fn prompt(ui: &mut Ui, label: &str, l: &LineEdit) {
 /// Window width from which Dir Size shows the treemap beside the list.
 const MAP_MIN_WIDTH: f32 = 700.0;
 
-/// Treemap of the browsed directory; `Some((row, double))` when a tile was clicked.
-fn ncdu_chart(ui: &mut Ui, st: &mut Ncdu) -> Option<(usize, bool)> {
+/// Click in Dir Size: table row, double click, and on the treemap the tile and right button.
+struct Click {
+    row: usize,
+    double: bool,
+    tile: Option<Vec<usize>>,
+    delete: bool,
+}
+
+/// Treemap of the browsed directory; `Some` when a tile was clicked.
+fn ncdu_chart(ui: &mut Ui, st: &mut Ncdu) -> Option<Click> {
     let size = vec2(ui.available_width(), ui.available_height().max(50.0));
     let (resp, painter) = ui.allocate_painter(size, Sense::click());
     let rect = resp.rect;
@@ -171,11 +179,23 @@ fn ncdu_chart(ui: &mut Ui, st: &mut Ncdu) -> Option<(usize, bool)> {
     {
         painter.rect_stroke(at(t), 0.0, Stroke::new(2.0, ACCENT), StrokeKind::Inside);
     }
-    let row_at = |p: Pos2| st.map_row(p.x - rect.min.x, p.y - rect.min.y);
+    if let Some(t) = st.picked_tile().filter(|t| t.depth > 0) {
+        painter.rect_stroke(
+            at(t),
+            0.0,
+            Stroke::new(2.0, Color32::WHITE),
+            StrokeKind::Inside,
+        );
+    }
+    let hit_at = |p: Pos2| {
+        let (x, y) = (p.x - rect.min.x, p.y - rect.min.y);
+        Some((st.map_row(x, y)?, st.map_pick(x, y)))
+    };
+    let delete = resp.secondary_clicked();
     let hit = resp
         .interact_pointer_pos()
-        .and_then(row_at)
-        .filter(|_| resp.clicked());
+        .filter(|_| resp.clicked() || delete)
+        .and_then(hit_at);
     let tip = resp
         .hover_pos()
         .and_then(|p| st.map_node(p.x - rect.min.x, p.y - rect.min.y))
@@ -183,7 +203,12 @@ fn ncdu_chart(ui: &mut Ui, st: &mut Ncdu) -> Option<(usize, bool)> {
     if let Some(tip) = tip {
         resp.clone().on_hover_text_at_pointer(tip);
     }
-    hit.map(|r| (r, resp.double_clicked()))
+    hit.map(|(row, tile)| Click {
+        row,
+        double: resp.double_clicked(),
+        tile,
+        delete,
+    })
 }
 
 /// Tiles as one mesh (outline quad, fill quad inset by 1 px), rebuilt only when the tiles or
@@ -257,6 +282,12 @@ pub(super) fn draw_ncdu(ui: &mut Ui, app: &mut App) {
             |row, i| ncdu_cells(row, &rows[i - start]),
         )
         .0
+        .map(|(row, double)| Click {
+            row,
+            double,
+            tile: None,
+            delete: false,
+        })
     };
     let width = ui.available_width();
     let clicked = if width >= MAP_MIN_WIDTH {
@@ -275,14 +306,16 @@ pub(super) fn draw_ncdu(ui: &mut Ui, app: &mut App) {
         list(ui)
     };
     let idle = cmd.is_none() && st.confirm.is_none();
-    if let Some((k, double)) = clicked.filter(|_| idle) {
-        st.sel = k;
-        app.page = h;
-        if double {
+    app.page = h;
+    if let Some(c) = clicked.filter(|_| idle) {
+        st.sel = c.row;
+        match c.tile {
+            Some(tile) if c.delete => st.delete_tile(&tile),
+            tile => st.set_pick(tile),
+        }
+        if c.double {
             app.on_key(KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE));
         }
-    } else {
-        app.page = h;
     }
 }
 
