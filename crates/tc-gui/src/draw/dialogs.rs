@@ -2,12 +2,12 @@ use super::help::show_help;
 use super::widgets::{line_edit, list_button, text_box};
 use super::{ACCENT, MUTED, TEXT, icons, modal};
 use eframe::egui::{
-    self, Button, Color32, ComboBox, Context, Label, ModalResponse, Response, RichText, ScrollArea,
-    Sense, Sides, Ui, vec2,
+    self, Align, Button, Color32, ComboBox, Context, Label, Layout, ModalResponse, Response,
+    RichText, ScrollArea, Sense, Sides, Ui, vec2,
 };
 use tc_gui::app::{
     App, BmClick, BookmarkForm, BookmarkRow, ConnForm, FilterForm, FormRow, Mode, PropsForm,
-    SettingsForm,
+    SettingsForm, VERSION,
 };
 use tc_gui::fmt::{self, Dialog, dialog, input_dialog, ncdu_progress};
 use tc_gui::fmt::{ProcInfo, top_confirm, top_info};
@@ -50,6 +50,7 @@ pub(super) fn overlays(ctx: &Context, app: &mut App) {
             Some("OK"),
         ),
         (None, Mode::Settings(form)) => show_settings(ctx, form),
+        (None, Mode::Update { tag, check }) => show_update(ctx, tag, *check),
         (None, Mode::Props(form)) => show_props(ctx, form),
         (None, Mode::BookmarkEdit(form)) => show_bookmark_edit(ctx, form),
         (None, Mode::Filter(form)) => show_filter(ctx, form),
@@ -362,6 +363,37 @@ fn show_info(ctx: &Context, info: &ProcInfo) -> Option<FormAct> {
                 }
             });
         x
+    });
+    or_outside(r)
+}
+
+/// New release: checkbox and two buttons, no key hints (Enter, Space and Esc still work).
+fn show_update(ctx: &Context, tag: &str, check: bool) -> Option<FormAct> {
+    let r = modal("update").show(ctx, |ui| {
+        ui.set_width(360.0);
+        let mut act = title_bar(ui, "Update available");
+        ui.label(RichText::new(format!("tc {tag} is ready to download.")).strong());
+        let running = format!("You have {}.", VERSION.unwrap_or("?"));
+        ui.label(RichText::new(running).color(MUTED));
+        ui.add_space(8.0);
+        let mut on = check; // a copy: the app toggles the real one
+        let r = ui.checkbox(&mut on, "Check for updates daily");
+        unfocus(&r);
+        if r.clicked() {
+            act = Some(FormAct::Key(KeyCode::Char(' ')));
+        }
+        ui.add_space(8.0);
+        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+            let fill = ui.visuals().selection.bg_fill;
+            let open = Button::new("Open release page").fill(fill);
+            if ui.add(open.sense(Sense::CLICK)).clicked() {
+                act = Some(FormAct::Key(KeyCode::Enter));
+            }
+            if ui.add(Button::new("Later").sense(Sense::CLICK)).clicked() {
+                act = Some(FormAct::Key(KeyCode::Esc));
+            }
+        });
+        act
     });
     or_outside(r)
 }

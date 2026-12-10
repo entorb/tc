@@ -340,15 +340,6 @@ pub fn dialog(app: &App) -> Option<Dialog<'_>> {
             None => text("Connecting", format!("{}\n\n[Esc] Cancel", c.url)),
         },
         Mode::Message(msg) => text("Error", format!("{msg}\n\nany key")),
-        Mode::Update { tag, check } => text(
-            "Update available",
-            format!(
-                "tc {tag} is available (running {}).\n{}\n\n{} Check for updates daily\n\n[Enter] Open release page   [Space] Toggle   [Esc] Close",
-                crate::app::VERSION.unwrap_or("?"),
-                crate::app::RELEASES,
-                if *check { "[x]" } else { "[ ]" }
-            ),
-        ),
         Mode::Edit {
             error: Some(msg), ..
         } => text("Error", format!("{msg}\n\nany key")),
