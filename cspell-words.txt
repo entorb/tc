@@ -2,6 +2,7 @@ abcabc
 abce
 addrs
 alph
+altgr
 apfs
 appimage
 arboard

@@ -53,8 +53,10 @@ Adding features of
 ![Dir Size](screenshots/ncdu.png)
 
 - locate biggest files and directories
-- table and cluster map
+- measured by bytes or file count
 - local or via SSH
+- table and cluster map
+- delete: file or its directory
 
 ### Processes Manager (`top`) `CTRL+P`
 
@@ -123,7 +125,7 @@ Adding features of
 - Plain text in `$XDG_CONFIG_HOME/tc/` (`~/.config/tc/`, `%APPDATA%\tc\`)
 - `F9` → Tools → Delete config files removes them.
 - `F9` → Tools → Project on GitHub opens the repository in the browser.
-- Crash and error reports: panics (message, stack trace, OS, tc version) and error popups (text, code location) go to Sentry via the update check proxy; no host name, IP or home path; in error popups paths, file names, servers and quoted text are masked by pattern (a bare name can slip through); no off switch
+- Crash and error reports: panics (message, stack trace, OS, tc version) and error popups (text, code location; not usage hints), each with the last command keys (no typed text) and panel kinds (local, remote, archive, list), go to Sentry via the update check proxy; no host name, IP or home path; in error popups paths, file names, servers and quoted text are masked by pattern (a bare name can slip through); no off switch
 
 ### Planned Features
 
