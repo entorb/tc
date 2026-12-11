@@ -4,12 +4,8 @@ name: Check Code
 on:
   workflow_dispatch:
     inputs:
-      release:
-        description: Create release?
-        type: boolean
-        default: false
       release_title:
-        description: Release title
+        description: Release title, creates a release if set
         type: string
         required: false
       tag_name:
@@ -131,14 +127,14 @@ jobs:
         run: cargo test --workspace --all-features --locked
 
       - name: Build release
-        if: inputs.release
+        if: inputs.release_title != ''
         run: cargo build --release --locked -p tc-gui
         env:
           # release tag built into the binary for the daily update check
           TC_VERSION: ${{ inputs.tag_name || needs.core.outputs.next_tag }}
 
       - name: Upload binary
-        if: inputs.release
+        if: inputs.release_title != ''
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9  # v7.0.2
         with:
           name: tc-${{ runner.os }}
@@ -223,7 +219,7 @@ jobs:
 
 
   create-release:
-    if: inputs.release && github.ref == 'refs/heads/main'
+    if: inputs.release_title != '' && github.ref == 'refs/heads/main'
     needs: [core, all-checks-passed]
     runs-on: ubuntu-latest
     timeout-minutes: 5
