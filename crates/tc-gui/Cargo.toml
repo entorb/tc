@@ -23,6 +23,7 @@ tempfile = "3.27.0"
 unicode-width = "0.2"
 
 [dev-dependencies]
+sentry = { version = "0.49.6", default-features = false, features = ["test"] }
 tc-core = { version = "0.1.0", path = "../tc-core", features = ["mem"] }
 zip = { version = "9.5.1", default-features = false, features = ["deflate-flate2"] }
 

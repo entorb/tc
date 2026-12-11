@@ -445,6 +445,7 @@ impl App {
             self.help_set_filter(String::new());
             return;
         }
+        report::breadcrumb(key, &self.panels, self.active);
         if self.input.is_some() {
             return self.input_key(key);
         }
@@ -721,7 +722,7 @@ impl App {
             KeyCode::Char('A') => self.panels[self.active].unselect_all(),
             KeyCode::Char('R') => {
                 if !self.panels[self.active].restore_selection() {
-                    self.mode = Mode::error("No earlier selection in this directory.".into());
+                    self.mode = Mode::Message("No earlier selection in this directory.".into());
                 }
             }
             KeyCode::Char('T') => self.reopen_tab(),
@@ -883,7 +884,9 @@ impl App {
             KeyCode::F(3 | 4) if panel.remote().is_some() => {
                 self.fetch_remote(code == KeyCode::F(4))
             }
-            KeyCode::F(7) if panel.archive().is_some() => self.mode = Mode::error(READ_ONLY.into()),
+            KeyCode::F(7) if panel.archive().is_some() => {
+                self.mode = Mode::Message(READ_ONLY.into())
+            }
             KeyCode::F(3 | 4)
                 if self
                     .current_file()

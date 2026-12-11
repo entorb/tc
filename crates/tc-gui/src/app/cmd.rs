@@ -33,7 +33,7 @@ impl App {
             return;
         }
         if self.ncdu.is_none() && self.panels[self.active].archive().is_some() {
-            self.mode = Mode::error("No commands inside an archive.".into());
+            self.mode = Mode::Message("No commands inside an archive.".into());
             return;
         }
         cmdline::push_history(&mut self.history, cmd);

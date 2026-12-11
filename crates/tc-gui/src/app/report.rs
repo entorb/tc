@@ -5,7 +5,10 @@ use std::collections::HashSet;
 use std::panic::Location;
 use std::sync::{LazyLock, Mutex, PoisonError};
 
+use tc_core::panel::Panel;
+
 use super::Mode;
+use crate::{KeyCode, KeyEvent, KeyModifiers};
 
 /// Distinct reports per run: a failing loop must not eat the Sentry quota.
 const MAX_REPORTS: usize = 50;
@@ -37,6 +40,47 @@ pub fn report(text: &str) {
 pub(super) fn reported(text: String) -> String {
     report(&text);
     text
+}
+
+/// Trail sent along with the next report or panic: command keys and what both panels show.
+/// Never typed text (passwords): no plain characters, nor Ctrl+Alt (AltGr types with it).
+pub(super) fn breadcrumb(key: KeyEvent, panels: &[Panel], active: usize) {
+    let command = match key.code {
+        KeyCode::F(_) | KeyCode::Enter | KeyCode::Esc | KeyCode::Delete => true,
+        KeyCode::Char(_) => {
+            key.modifiers.contains(KeyModifiers::CONTROL)
+                != key.modifiers.contains(KeyModifiers::ALT)
+        }
+        _ => false,
+    };
+    if !command {
+        return;
+    }
+    let kind = |p: &Panel| match () {
+        () if p.remote().is_some() => "remote",
+        () if p.archive().is_some() => "archive",
+        () if p.is_virtual() => "list",
+        () => "local",
+    };
+    let held: String = [
+        (KeyModifiers::CONTROL, "Ctrl+"),
+        (KeyModifiers::ALT, "Alt+"),
+        (KeyModifiers::SHIFT, "Shift+"),
+    ]
+    .iter()
+    .filter(|(m, _)| key.modifiers.contains(*m))
+    .map(|(_, name)| *name)
+    .collect();
+    let message = format!(
+        "{held}{:?}: {} panel, other {}",
+        key.code,
+        kind(&panels[active]),
+        kind(&panels[1 - active]),
+    );
+    sentry::add_breadcrumb(sentry::Breadcrumb {
+        message: Some(message),
+        ..Default::default()
+    });
 }
 
 /// Replaces quoted text, and in each `: ` separated part whatever looks like a path, URL,
@@ -113,7 +157,32 @@ fn is_dotted(word: &str) -> bool {
 
 #[cfg(test)]
 mod tests {
-    use super::mask;
+    use tc_core::panel::Panel;
+
+    use super::{breadcrumb, mask};
+    use crate::{KeyCode, KeyEvent, KeyModifiers};
+
+    #[test]
+    fn breadcrumbs_hold_command_keys_only() {
+        let tmp = tempfile::tempdir().unwrap();
+        let panels = [(); 2].map(|()| Panel::open(tmp.path()).unwrap());
+        let altgr = KeyModifiers::CONTROL | KeyModifiers::ALT;
+        let events = sentry::test::with_captured_events(|| {
+            for (code, mods) in [
+                (KeyCode::Char('s'), KeyModifiers::NONE),
+                (KeyCode::Char('@'), altgr),
+                (KeyCode::Char('b'), KeyModifiers::CONTROL),
+            ] {
+                breadcrumb(KeyEvent::new(code, mods), &panels, 0);
+            }
+            sentry::capture_message("x", sentry::Level::Error);
+        });
+        let trail = &events[0].breadcrumbs.values;
+        assert_eq!(trail.len(), 1);
+        let message = trail[0].message.as_deref().unwrap_or_default();
+        assert!(message.contains("'b'"), "{message}");
+        assert!(message.ends_with("local panel, other local"), "{message}");
+    }
 
     #[test]
     fn masks_paths_names_and_servers() {

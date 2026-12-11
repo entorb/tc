@@ -310,7 +310,7 @@ impl App {
         if (in_archive(self.active) && op != Op::Copy)
             || (in_archive(1 - self.active) && !matches!(op, Op::Delete | Op::Wipe))
         {
-            self.mode = Mode::error(READ_ONLY.into());
+            self.mode = Mode::Message(READ_ONLY.into());
             return;
         }
         let targets = self.panels[self.active].targets();
@@ -422,7 +422,7 @@ impl App {
     pub(super) fn clip_files(&mut self, op: Op) {
         let panel = &self.panels[self.active];
         if panel.archive().is_some() {
-            self.mode = Mode::error("Copy from an archive with F5 instead.".into());
+            self.mode = Mode::Message("Copy from an archive with F5 instead.".into());
             return;
         }
         let paths = panel.targets();
@@ -469,12 +469,12 @@ impl App {
         self.last_host = host;
         let Some(clip) = host_clip.or_else(|| self.file_clip.clone()) else {
             self.mode =
-                Mode::error("Nothing copied or cut yet: Ctrl+C or Ctrl+X on files first.".into());
+                Mode::Message("Nothing copied or cut yet: Ctrl+C or Ctrl+X on files first.".into());
             return;
         };
         let active = &self.panels[self.active];
         if active.archive().is_some() {
-            self.mode = Mode::error(READ_ONLY.into());
+            self.mode = Mode::Message(READ_ONLY.into());
             return;
         }
         let dest = active.path().to_owned();
@@ -486,7 +486,7 @@ impl App {
             .filter(|(src, target)| src != target)
             .collect();
         if jobs.is_empty() {
-            self.mode = Mode::error("Those files are already in this directory.".into());
+            self.mode = Mode::Message("Those files are already in this directory.".into());
             return;
         }
         let op = clip.op;

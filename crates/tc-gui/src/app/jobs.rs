@@ -85,7 +85,7 @@ impl App {
             return;
         };
         if entry.size > VIEW_CAP {
-            self.mode = Mode::error("Entry over 1 GiB: copy it out with F5 instead.".into());
+            self.mode = Mode::Message("Entry over 1 GiB: copy it out with F5 instead.".into());
             return;
         }
         let total = entry.size;

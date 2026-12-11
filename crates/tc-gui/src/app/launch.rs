@@ -51,7 +51,7 @@ impl App {
         use std::process::Stdio;
         let panel = &self.panels[self.active];
         if panel.remote().is_some() || panel.archive().is_some() || panel.is_virtual() {
-            self.mode = Mode::error("Terminal: local directories only.".into());
+            self.mode = Mode::Message("Terminal: local directories only.".into());
             return;
         }
         let Some(mut cmd) = cmdline::terminal_command(panel.path()) else {
@@ -74,11 +74,11 @@ impl App {
     fn ensure_local_writable(&mut self) -> bool {
         let panel = &self.panels[self.active];
         if panel.archive().is_some() {
-            self.mode = Mode::error(READ_ONLY.into());
+            self.mode = Mode::Message(READ_ONLY.into());
             return false;
         }
         if panel.remote().is_some() {
-            self.mode = Mode::error(REMOTE.into());
+            self.mode = Mode::Message(REMOTE.into());
             return false;
         }
         true

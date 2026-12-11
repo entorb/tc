@@ -371,7 +371,7 @@ impl App {
     pub(in crate::app) fn rename(&mut self) {
         let panel = &self.panels[self.active];
         if panel.archive().is_some() {
-            self.mode = Mode::error(READ_ONLY.into());
+            self.mode = Mode::Message(READ_ONLY.into());
             return;
         }
         let Some(entry) = panel.current().filter(|e| !e.is_parent()) else {
@@ -386,12 +386,12 @@ impl App {
     pub(in crate::app) fn multi_rename(&mut self) {
         let panel = &self.panels[self.active];
         if panel.archive().is_some() {
-            self.mode = Mode::error(READ_ONLY.into());
+            self.mode = Mode::Message(READ_ONLY.into());
             return;
         }
         if panel.is_virtual() {
             self.mode =
-                Mode::error("Multi-rename works in a directory, not in a found list.".into());
+                Mode::Message("Multi-rename works in a directory, not in a found list.".into());
             return;
         }
         let items: Vec<_> = (panel.target_entries().into_iter())

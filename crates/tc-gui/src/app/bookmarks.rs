@@ -15,7 +15,7 @@ impl App {
     /// Bookmarks the active panel's directory; the row of the new or existing entry.
     pub(super) fn hotlist_add(&mut self) -> Option<usize> {
         if self.panels[self.active].remote().is_some() {
-            self.mode = Mode::error(REMOTE.into());
+            self.mode = Mode::Message(REMOTE.into());
             return None;
         }
         let path = self.panels[self.active].path().to_owned();

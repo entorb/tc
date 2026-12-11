@@ -463,7 +463,7 @@ impl App {
     pub(in crate::app) fn branch_view(&mut self) {
         let panel = &self.panels[self.active];
         if panel.remote().is_some() || panel.archive().is_some() || panel.is_virtual() {
-            self.mode = Mode::error("Branch view lists local directories only.".into());
+            self.mode = Mode::Message("Branch view lists local directories only.".into());
             return;
         }
         self.spawn_find(find::Query::default());
@@ -563,7 +563,7 @@ impl App {
             }
             KeyCode::Enter | KeyCode::F(3 | 4) if f.remote => {
                 self.found = Some(f);
-                self.mode = Mode::error("Remote results are only listed.".into());
+                self.mode = Mode::Message("Remote results are only listed.".into());
                 return;
             }
             KeyCode::Enter if f.view.is_empty() => {}

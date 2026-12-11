@@ -151,7 +151,7 @@ impl App {
             .iter()
             .any(|p| p.archive().is_some() || p.is_virtual())
         {
-            self.mode = Mode::error(
+            self.mode = Mode::Message(
                 "Sync Dirs works on two directories, not in archives or found lists.".into(),
             );
             return;

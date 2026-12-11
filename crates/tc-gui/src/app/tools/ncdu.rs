@@ -423,7 +423,7 @@ impl App {
     pub(in crate::app) fn spawn_ncdu(&mut self) {
         let panel = &self.panels[self.active];
         if panel.archive().is_some() {
-            self.mode = Mode::error("Dir Size does not work in archives.".into());
+            self.mode = Mode::Message("Dir Size does not work in archives.".into());
             return;
         }
         self.scan_ncdu(panel.path().to_owned(), panel.remote().cloned());
@@ -525,7 +525,7 @@ impl App {
         if st.remote.is_some() {
             // the list's re-stat is local only
             self.ncdu = Some(st);
-            self.mode = Mode::error(REMOTE.into());
+            self.mode = Mode::Message(REMOTE.into());
             return;
         }
         let dir = st.path();
@@ -620,7 +620,7 @@ impl App {
         if let Some(r) = st.remote.clone() {
             self.ncdu = Some(st);
             if key.modifiers.contains(KeyModifiers::SHIFT) {
-                self.mode = Mode::error(REMOTE.into());
+                self.mode = Mode::Message(REMOTE.into());
                 return;
             }
             return self.fetch(r, path, size, key.code == KeyCode::F(4));

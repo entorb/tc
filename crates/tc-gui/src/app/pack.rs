@@ -24,7 +24,7 @@ impl App {
         let p = &self.panels[self.active];
         let ok = p.remote().is_none() && p.archive().is_none();
         if !ok {
-            self.mode = Mode::error(LOCAL.into());
+            self.mode = Mode::Message(LOCAL.into());
         }
         ok
     }
@@ -58,7 +58,7 @@ impl App {
             .map(|e| panel.path().join(&e.name))
             .collect();
         if archives.is_empty() {
-            self.mode = Mode::error(
+            self.mode = Mode::Message(
                 "No archive marked (.zip, .tar, .tar.gz, .tar.bz2, .tar.xz, .gz, .bz2, .xz)."
                     .into(),
             );

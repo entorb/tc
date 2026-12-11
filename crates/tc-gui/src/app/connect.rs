@@ -197,7 +197,7 @@ impl App {
 
     pub(super) fn fetch(&mut self, r: Arc<dyn Remote>, path: PathBuf, size: u64, edit: bool) {
         if size > VIEW_CAP {
-            self.mode = Mode::error("File over 1 GiB: copy it with F5 instead.".into());
+            self.mode = Mode::Message("File over 1 GiB: copy it with F5 instead.".into());
             return;
         }
         let title = PathBuf::from(format!("{}{}", r.url(), vfs::rpath(&path)));
