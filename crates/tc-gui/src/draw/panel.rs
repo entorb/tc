@@ -42,6 +42,13 @@ pub(super) fn draw_panel(
         .show(ui, |ui| {
             tab_bar(ui, app, i, &mut action);
             title_row(ui, app, i, &mut action);
+            // egui_extras fills the row under the pointer; only the cursor row is highlighted
+            let dim = ui.visuals().widgets.hovered.bg_fill;
+            ui.visuals_mut().widgets.hovered.bg_fill = Color32::TRANSPARENT;
+            if !active {
+                // the inactive panel's cursor keeps the gray it had as a "hovered" row
+                ui.visuals_mut().selection.bg_fill = dim;
+            }
             let height = (ui.available_height() - 2.0 * row_h - 8.0).max(row_h);
             rows = ((height / row_h) as usize).saturating_sub(1).max(1);
             let panel = &app.panels[i];
@@ -66,17 +73,11 @@ pub(super) fn draw_panel(
                 .body(|body| {
                     body.rows(row_h, panel.entries().len(), |row| {
                         let idx = row.index();
-                        let hl = if idx != cursor {
-                            None
-                        } else if active {
-                            Some(true)
-                        } else {
-                            Some(false)
-                        };
                         let e = &panel.entries()[idx];
                         let color = entry_color(panel.is_selected(e), e);
                         let cols = entry_cols(app, i, e, today);
-                        entry_row(row, (e.is_dir, color, cols), hl, mods, &mut action);
+                        let cursor_row = idx == cursor;
+                        entry_row(row, (e.is_dir, color, cols), cursor_row, mods, &mut action);
                     });
                 });
             ui.add(Label::new(RichText::new(panel_info(app, i)).color(MUTED)).truncate());
@@ -217,19 +218,17 @@ fn entry_color(selected: bool, e: &tc_core::panel::Entry) -> Color32 {
     }
 }
 
-/// `hl`: `Some(true)` selected cursor row, `Some(false)` hovered cursor row of the inactive panel.
+/// `cursor`: the panel's cursor row, the only highlighted one (dim in the inactive panel).
 fn entry_row(
     mut row: egui_extras::TableRow,
     (is_dir, color, [name, size, date]): (bool, Color32, [String; 3]),
-    hl: Option<bool>,
+    cursor: bool,
     mods: KeyModifiers,
     action: &mut Option<Action>,
 ) {
     let idx = row.index();
-    match hl {
-        Some(true) => row.set_selected(true),
-        Some(false) => row.set_hovered(true),
-        None => {}
+    if cursor {
+        row.set_selected(true);
     }
     let name = RichText::new(name).color(color);
     row.col(|ui| {
