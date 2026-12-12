@@ -83,13 +83,24 @@ pub(super) fn remote_entries(
 }
 
 /// Stops early (partial list) once `cancel` is set.
+/// `read_dir`; a denied listing retries at the resolved target: Windows' legacy junctions
+/// (`Application Data`) deny listing themselves but not their target.
+fn list_dir(dir: &Path) -> std::io::Result<fs::ReadDir> {
+    fs::read_dir(dir).or_else(|e| {
+        if e.kind() != std::io::ErrorKind::PermissionDenied {
+            return Err(e);
+        }
+        fs::canonicalize(dir).and_then(fs::read_dir).map_err(|_| e)
+    })
+}
+
 pub(super) fn read_entries(
     dir: &Path,
     sort: (SortKey, bool),
     cancel: &AtomicBool,
 ) -> Result<Vec<Entry>> {
     let mut entries = Vec::new();
-    for item in fs::read_dir(dir).map_err(io_err(dir))? {
+    for item in list_dir(dir).map_err(io_err(dir))? {
         if cancel.load(Ordering::Relaxed) {
             return Ok(entries);
         }
