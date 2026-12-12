@@ -163,6 +163,7 @@ impl App {
         }
         match &mut self.mode {
             Mode::View { view, .. } => {
+                self.view_sel = None;
                 if let Err(e) = view.scroll(lines) {
                     self.mode = Mode::error(e.to_string());
                 }

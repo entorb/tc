@@ -300,6 +300,14 @@ impl App {
     // Alt+W, Alt+L, Ctrl+F and Ctrl+G act like their plain letters: modifiers are not checked
     pub(super) fn viewer_key(&mut self, title: String, mut view: Viewer, key: KeyEvent) {
         let page = self.page as isize;
+        let ctrl = key.modifiers.contains(KeyModifiers::CONTROL);
+        if ctrl && matches!(key.code, KeyCode::Char('c') | KeyCode::Insert) {
+            self.view_copy();
+            self.mode = Mode::View { title, view };
+            return;
+        }
+        // the selection is of screen cells: any other key (scroll, wrap, hex) drops it
+        self.view_sel = None;
         let result = match key.code {
             KeyCode::Esc | KeyCode::F(3 | 10) | KeyCode::Char('q') => return,
             KeyCode::F(4) => return self.view_to_editor(title, view),

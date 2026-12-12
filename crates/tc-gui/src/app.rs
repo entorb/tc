@@ -41,6 +41,7 @@ mod tabs;
 mod tc_keys;
 mod tools;
 mod update;
+mod view_sel;
 mod widgets;
 mod xfer;
 pub use bookmark_edit::{BmClick, BookmarkForm, BookmarkRow};
@@ -288,6 +289,10 @@ pub struct App {
     dir_queue: Vec<(usize, PathBuf)>,
     /// Viewer line numbers on (`l`).
     pub view_numbers: bool,
+    /// Viewer mouse selection: anchor and head as (screen row, text column).
+    pub view_sel: Option<((usize, usize), (usize, usize))>,
+    /// Viewer rows last drawn (starts a line, text), for copying the selection.
+    pub view_rows: Vec<(bool, String)>,
     /// Bookmarked directories and the file they are saved to (none: not persisted).
     pub hotlist: Vec<hotlist::Bookmark>,
     /// `/` filter of the open bookmark or connection list.
@@ -375,6 +380,8 @@ impl App {
             dir_job: None,
             dir_queue: Vec::new(),
             view_numbers: false,
+            view_sel: None,
+            view_rows: Vec::new(),
             hotlist: Vec::new(),
             list_filter: Filter::default(),
             hotlist_file: None,
