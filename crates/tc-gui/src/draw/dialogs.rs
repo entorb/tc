@@ -304,6 +304,16 @@ fn text_with_keys(ui: &mut Ui, text: &str) -> Option<KeyCode> {
             ui.label(*line);
         }
     }
+    if lines[body..] == ["any key"] {
+        // a lone close button sits bottom right
+        let ok = ui.with_layout(Layout::right_to_left(Align::Min), |ui| {
+            let b = Button::new("OK")
+                .shortcut_text("Esc")
+                .min_size(vec2(110.0, 0.0));
+            ui.add(b.sense(Sense::CLICK)).clicked()
+        });
+        return pressed.or(ok.inner.then_some(KeyCode::Esc));
+    }
     // a grid: several hint lines line up in columns (conflict dialog)
     egui::Grid::new(ui.scope_id().with("hints")).show(ui, |ui| {
         for line in &lines[body..] {
