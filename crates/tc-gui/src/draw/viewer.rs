@@ -2,8 +2,8 @@ use std::path::Path;
 
 use super::{ACCENT, MARK, MUTED, SELECT_BG, TEXT, mono};
 use eframe::egui::{
-    Color32, Response, RichText, Sense, Stroke, TextFormat, TextStyle, Ui, Vec2, text::LayoutJob,
-    vec2,
+    self, Color32, Response, RichText, Sense, Stroke, TextFormat, TextStyle, Ui, Vec2,
+    text::LayoutJob, vec2,
 };
 use tc_core::syntax::{self, Kind};
 use tc_gui::app::{App, Mode};
@@ -74,7 +74,7 @@ pub(super) fn draw_view(ui: &mut Ui, app: &mut App) {
         return;
     };
     ui.label(RichText::new(title).strong().color(ACCENT));
-    let (cols, rows, _) = grid(ui, status_h);
+    let (cols, rows, c) = grid(ui, status_h);
     app.page = rows;
     let (search, numbers) = (app.search.clone(), app.view_numbers);
     let Mode::View { title, view } = &mut app.mode else {
@@ -86,10 +86,12 @@ pub(super) fn draw_view(ui: &mut Ui, app: &mut App) {
     let lang = syntax::lang(Path::new(title.as_str())).filter(|_| !view.hex());
     let mut fence = false;
     let mut job = LayoutJob::default();
+    let mut shown = Vec::new();
     match view.rows(rows, cols.saturating_sub(gutter)) {
         Ok(lines) => {
             let mut n = top.unwrap_or(0);
-            for (first, text) in lines {
+            for (first, text) in &lines {
+                let first = *first;
                 if top.is_some() {
                     let num = if first {
                         format!("{:>6} ", n + 1)
@@ -99,14 +101,34 @@ pub(super) fn draw_view(ui: &mut Ui, app: &mut App) {
                     job.append(&num, 0.0, TextFormat::simple(mono(), MUTED));
                 }
                 n += u64::from(first);
-                let runs = fmt::highlight(&text, lang, &mut fence, search.as_ref(), None, (0, &[]));
+                let runs = fmt::highlight(text, lang, &mut fence, search.as_ref(), None, (0, &[]));
                 push_runs(&mut job, runs);
             }
+            shown = lines;
         }
         Err(e) => job.append(&e.to_string(), 0.0, TextFormat::simple(mono(), MARK)),
     }
-    paint_text(ui, job, status_h);
+    app.view_rows = shown;
+    let r = paint_text(ui, job, status_h);
+    let left = r.rect.min + vec2(gutter as f32 * c.x, 0.0);
+    if let Some(((r0, c0), (r1, c1))) = app.view_range() {
+        for (row, (_, text)) in app.view_rows.iter().enumerate().take(r1 + 1).skip(r0) {
+            let len = text.chars().count();
+            let from = if row == r0 { c0 } else { 0 };
+            let to = if row == r1 { c1.min(len) } else { len };
+            let min = left + vec2(from as f32 * c.x, row as f32 * c.y);
+            let size = vec2(to.saturating_sub(from) as f32 * c.x, c.y);
+            let sel = egui::Rect::from_min_size(min, size);
+            ui.painter()
+                .rect_filled(sel, 0.0, SELECT_BG.gamma_multiply(0.6));
+        }
+    }
     ui.label(RichText::new(&app.note).color(MUTED));
+    if let Some((row, col, extend)) = editor_mouse(ui, &r, c)
+        && row < rows
+    {
+        app.view_select(row, col.saturating_sub(gutter), extend);
+    }
 }
 
 pub(super) fn draw_editor(ui: &mut Ui, app: &mut App) {

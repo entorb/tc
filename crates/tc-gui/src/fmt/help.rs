@@ -629,6 +629,10 @@ h / Alt+H       hex view (offset | bytes | ASCII)
 Alt+Left/Right  previous / next file of the panel (skips dirs and media)
 w / Alt+W       wrap long lines
 l / Alt+L       line numbers
+Mouse drag      select shown text (Shift+click extends); keys
+                and scrolling drop it
+Ctrl+C          copy the selection (Ctrl+Insert); only what is on
+                screen, long lines up to the window edge
 F4              edit this file at the top line (local files)
                 a file changed on disk is read again (checked
                 each second, position kept)
