@@ -37,6 +37,8 @@ impl App {
             KeyCode::F(12) if only(KeyModifiers::CONTROL) => self.filter_open(),
             KeyCode::Char('s') if only(KeyModifiers::CONTROL) => self.filter_open(),
             KeyCode::Char('b') if only(KeyModifiers::CONTROL) => self.branch_view(),
+            KeyCode::Char('d') if only(KeyModifiers::ALT) => self.path_edit_open(self.active),
+            KeyCode::Char('C') if ctrl && shift && !alt => self.copy_dir_path(self.active),
             KeyCode::Char('d') if only(KeyModifiers::CONTROL) => {
                 self.open_list(Mode::Bookmarks(0));
             }

@@ -1,4 +1,4 @@
-//! Bookmarks (Ctrl+B lists, Ctrl+D adds) of directories.
+//! Bookmarks (Ctrl+D lists, Insert there adds) of directories.
 
 use super::{App, BookmarkForm, Filter, Mode, REMOTE, list_nav, list_rows};
 use crate::{KeyCode, KeyEvent, KeyModifiers};

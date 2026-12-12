@@ -1,4 +1,4 @@
-use super::widgets::cell;
+use super::widgets::{cell, line_edit};
 use super::{ACCENT, LINK, Look, MARK, MUTED, TEXT, icons};
 use eframe::egui::{
     self, Align, Button, Color32, Label, Layout, RichText, Sense, Stroke, TextStyle, Ui,
@@ -18,6 +18,8 @@ enum Action {
     CloseTab(usize),
     /// Title button: activate the panel, then run the key.
     Key(KeyCode, KeyModifiers),
+    /// Click on the path title: edit it in place.
+    EditPath,
 }
 
 pub(super) fn draw_panel(
@@ -97,6 +99,7 @@ pub(super) fn draw_panel(
         Some(Action::NewTab(idx)) => app.open_tab(i, idx),
         Some(Action::Tab(k)) => app.select_tab(i, k),
         Some(Action::CloseTab(k)) => app.close_tab(i, k),
+        Some(Action::EditPath) => app.path_edit_open(i),
         Some(Action::Key(code, mods)) => {
             app.focus_panel(i);
             if app.active == i && matches!(app.mode, Mode::Normal) {
@@ -108,7 +111,7 @@ pub(super) fn draw_panel(
 }
 
 /// Panel title buttons, right to left.
-pub(super) const BUTTONS: [(&str, &str, KeyCode, KeyModifiers); 3] = [
+pub(super) const BUTTONS: [(&str, &str, KeyCode, KeyModifiers); 4] = [
     (
         "🕓",
         "Directory history (Alt+Down)",
@@ -117,8 +120,8 @@ pub(super) const BUTTONS: [(&str, &str, KeyCode, KeyModifiers); 3] = [
     ),
     (
         "★",
-        "Bookmarks: go, add, edit (Ctrl+B)",
-        KeyCode::Char('b'),
+        "Bookmarks: go, add, edit (Ctrl+D)",
+        KeyCode::Char('d'),
         KeyModifiers::CONTROL,
     ),
     (
@@ -127,9 +130,16 @@ pub(super) const BUTTONS: [(&str, &str, KeyCode, KeyModifiers); 3] = [
         KeyCode::Char('t'),
         KeyModifiers::CONTROL,
     ),
+    (
+        "📋",
+        "Copy path (Ctrl+Shift+C)",
+        KeyCode::Char('C'),
+        KeyModifiers::CONTROL.union(KeyModifiers::SHIFT),
+    ),
 ];
 
-/// Path title, with the new tab, bookmarks and directory history buttons at its right end.
+/// Path title (a click edits it, Alt+D), with the copy, new tab, bookmarks and directory history
+/// buttons at its right end.
 fn title_row(ui: &mut Ui, app: &App, i: usize, action: &mut Option<Action>) {
     let title = RichText::new(panel_title(app, i, false)).strong();
     let title = if i == app.active {
@@ -146,8 +156,14 @@ fn title_row(ui: &mut Ui, app: &App, i: usize, action: &mut Option<Action>) {
                 *action = Some(Action::Key(code, mods));
             }
         }
-        ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
-            ui.add(Label::new(title).truncate());
+        ui.with_layout(Layout::left_to_right(Align::Center), |ui| match &app.mode {
+            Mode::PathEdit(l) if i == app.active => line_edit(ui, l),
+            _ => {
+                let r = ui.add(Label::new(title).truncate().sense(Sense::CLICK));
+                if r.on_hover_text("Click to edit (Alt+D)").clicked() {
+                    *action = Some(Action::EditPath);
+                }
+            }
         });
     });
 }
