@@ -317,6 +317,10 @@ fn panel_draws_title_buttons_and_files() {
     frame(&ctx, &mut app, &mut look, vec![]);
     let shown = frame(&ctx, &mut app, &mut look, vec![]);
     assert!(shown.contains("a.txt") && shown.contains("🕓"), "{shown}");
+    // the bookmark star once sent Ctrl+B (branch view)
+    let (_, _, code, mods) = super::panel::BUTTONS[1];
+    app.on_key(tc_gui::KeyEvent::new(code, mods));
+    assert!(matches!(app.mode, Mode::Bookmarks(_)));
 }
 
 #[test]

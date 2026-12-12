@@ -108,6 +108,7 @@ impl Mode {
             Mode::Cmd(l)
             | Mode::Transfer(_, _, l)
             | Mode::Mkdir(l)
+            | Mode::PathEdit(l)
             | Mode::Link(LinkAsk { line: l, .. })
             | Mode::NewFile(l)
             | Mode::Connecting(Connecting {

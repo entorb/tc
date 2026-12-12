@@ -31,6 +31,10 @@ Alt+Left        history back
 Alt+Right       history forward
 Alt+Down        directory history of the panel (also the 🕓 button
                 top right of the panel; ★ next to it: bookmarks)
+Alt+D           edit the panel path in its title (also a click on
+                it); Enter goes there (relative to the shown
+                directory), Esc cancels
+Ctrl+Shift+C    copy the panel path (also the 📋 button in its title)
 Ctrl+K          sync browsing on / off: entering a directory or
                 going up repeats it in the other panel (local
                 only; off when it cannot follow)

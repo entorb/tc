@@ -33,6 +33,7 @@ mod menu;
 mod pack;
 mod panel_filter;
 mod paste;
+mod path_edit;
 mod popular;
 mod props;
 mod report;
@@ -100,6 +101,8 @@ pub enum Mode {
     /// Copy/move: editable destination (a new name for a single item, or a directory).
     Transfer(Op, Vec<PathBuf>, LineEdit),
     Mkdir(LineEdit),
+    /// Alt+D: the active panel's path edited in its title; Enter goes there.
+    PathEdit(LineEdit),
     /// Symlink / hard link (F9 menu): two prompts, target then link path.
     Link(link::LinkAsk),
     /// Shift+F3: name of the file to create (if missing) and edit internally.
@@ -495,6 +498,7 @@ impl App {
                 }
             },
             Mode::Cmd(l) => self.cmd_key(l, key),
+            Mode::PathEdit(l) => self.path_edit_key(l, key),
             Mode::Bookmarks(sel) => self.hotlist_key(key, sel),
             Mode::EntryMenu(sel) => self.entry_menu_key(key.code, sel),
             Mode::Popular(sel) => self.popular_key(key, sel),

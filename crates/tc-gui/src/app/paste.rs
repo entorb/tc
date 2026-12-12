@@ -44,6 +44,7 @@ impl App {
             Mode::Cmd(l)
             | Mode::Transfer(_, _, l)
             | Mode::Mkdir(l)
+            | Mode::PathEdit(l)
             | Mode::Link(link::LinkAsk { line: l, .. })
             | Mode::NewFile(l) => paste_line(l, &text),
             Mode::ConnEdit(f) => {
