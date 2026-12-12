@@ -549,8 +549,16 @@ impl App {
                 side.mkdir_in(&dir, &name).map(drop)
             });
         }
-        let result = ops::mkdir(panel.path(), &OsString::from(name));
-        self.finish(result.err().map(|e| e.to_string()));
+        match ops::mkdir(panel.path(), &OsString::from(name)) {
+            Ok(path) => {
+                self.finish(None);
+                // cursor on the new dir: Enter opens it
+                if let Some(name) = path.file_name() {
+                    self.panels[self.active].focus(name);
+                }
+            }
+            Err(e) => self.finish(Some(e.to_string())),
+        }
     }
 
     #[track_caller]
@@ -779,8 +787,7 @@ mod tests {
         key(&mut app, KeyCode::Enter);
         settle(&mut app);
         assert!(left.path().join("new").is_dir());
-        assert_eq!(app.panels[0].current().unwrap().name, "..");
-        key(&mut app, KeyCode::Down);
+        assert_eq!(app.panels[0].current().unwrap().name, "new");
         key(&mut app, KeyCode::F(5));
         assert!(matches!(app.mode, Mode::Transfer(Op::Copy, _, _)));
         key(&mut app, KeyCode::Enter);

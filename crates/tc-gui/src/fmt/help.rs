@@ -152,7 +152,7 @@ F6              move
 F2              rename; with several marked: multi-rename
 Shift+F6        rename
 Ctrl+M          multi-rename: masks, counter, find / replace
-F7              make directory
+F7              make directory; the cursor lands on it
 F8              delete: y / Enter trash, p permanent,
                 n / Esc cancel (remote panels: only p); also Delete
 Shift+F8        delete permanently (no trash): p / Enter
