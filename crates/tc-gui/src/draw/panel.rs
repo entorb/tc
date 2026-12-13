@@ -44,13 +44,8 @@ pub(super) fn draw_panel(
         .show(ui, |ui| {
             tab_bar(ui, app, i, &mut action);
             title_row(ui, app, i, &mut action);
-            // egui_extras fills the row under the pointer; only the cursor row is highlighted
-            let dim = ui.visuals().widgets.hovered.bg_fill;
+            // egui_extras fills the row under the pointer; only the active cursor row is highlighted
             ui.visuals_mut().widgets.hovered.bg_fill = Color32::TRANSPARENT;
-            if !active {
-                // the inactive panel's cursor keeps the gray it had as a "hovered" row
-                ui.visuals_mut().selection.bg_fill = dim;
-            }
             let height = (ui.available_height() - 2.0 * row_h - 8.0).max(row_h);
             rows = ((height / row_h) as usize).saturating_sub(1).max(1);
             let panel = &app.panels[i];
@@ -78,7 +73,7 @@ pub(super) fn draw_panel(
                         let e = &panel.entries()[idx];
                         let color = entry_color(panel.is_selected(e), e);
                         let cols = entry_cols(app, i, e, today);
-                        let cursor_row = idx == cursor;
+                        let cursor_row = active && idx == cursor;
                         entry_row(row, (e.is_dir, color, cols), cursor_row, mods, &mut action);
                     });
                 });
@@ -234,7 +229,7 @@ fn entry_color(selected: bool, e: &tc_core::panel::Entry) -> Color32 {
     }
 }
 
-/// `cursor`: the panel's cursor row, the only highlighted one (dim in the inactive panel).
+/// `cursor`: the active panel's cursor row, the only highlighted one.
 fn entry_row(
     mut row: egui_extras::TableRow,
     (is_dir, color, [name, size, date]): (bool, Color32, [String; 3]),
