@@ -30,8 +30,9 @@ pub fn init() -> ClientInitGuard {
         None => (sentry::release_name!(), "Dev"),
     };
     let home = std::env::home_dir().and_then(|h| home_regex(&h.to_string_lossy()));
+    // no DSN in dev builds: the client is disabled, nothing is sent
     sentry::init((
-        DSN,
+        tc_gui::app::VERSION.map(|_| DSN),
         ClientOptions::new()
             .maybe_release(release)
             .environment(env)
