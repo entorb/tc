@@ -158,11 +158,14 @@ pub(super) fn footer(ui: &mut Ui, app: &mut App) {
                 (Mode::Sync(_), KeyCode::F(6)) => RichText::new(label).color(SYNC_RIGHT),
                 _ => RichText::new(label),
             };
+            let tip = tc_gui::fmt::key_help(help, label);
             let clicked = ui
-                .add(Button::new(text).sense(Sense::CLICK))
-                .on_hover_ui(|ui| {
-                    ui.label(tc_gui::fmt::key_help(help, label));
-                })
+                .add_enabled(
+                    app.footer_enabled(code, mods),
+                    Button::new(text).sense(Sense::CLICK),
+                )
+                .on_hover_text(&tip)
+                .on_disabled_hover_text(&tip)
                 .clicked();
             if clicked && app.footer_active() {
                 app.on_key(KeyEvent::new(code, mods));

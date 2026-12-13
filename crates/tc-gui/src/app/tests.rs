@@ -228,8 +228,12 @@ fn archive_enter_view_copy_out_and_read_only() {
     wait(&mut app);
     assert!(app.panels[0].archive().is_some());
     key(&mut app, KeyCode::Down);
+    let on = |app: &App, n: u8| app.footer_enabled(KeyCode::F(n), KeyModifiers::NONE);
+    // cursor on directory d: nothing to view; archives are read-only
+    assert!(!on(&app, 3) && !on(&app, 4) && !on(&app, 6) && !on(&app, 8) && on(&app, 5));
     key(&mut app, KeyCode::Enter); // d
     key(&mut app, KeyCode::Down);
+    assert!(on(&app, 3) && !on(&app, 4));
     key(&mut app, KeyCode::F(3));
     wait(&mut app);
     assert!(matches!(app.mode, Mode::View { .. }) && app.view_tmp.is_some());

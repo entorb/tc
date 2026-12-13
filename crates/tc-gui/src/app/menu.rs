@@ -371,6 +371,33 @@ impl App {
                 ))
     }
 
+    /// False for a footer button that would do nothing or only refuse (drawn disabled): writes
+    /// in an archive panel, view / edit on a directory. Keys still answer with their message.
+    pub fn footer_enabled(&self, code: KeyCode, mods: KeyModifiers) -> bool {
+        match &self.mode {
+            Mode::Ncdu(st) => {
+                !matches!(code, KeyCode::F(3 | 4)) || st.selected().is_some_and(|n| !n.is_dir)
+            }
+            Mode::Normal => self.panel_footer_enabled(code, mods.contains(KeyModifiers::SHIFT)),
+            _ => true,
+        }
+    }
+
+    fn panel_footer_enabled(&self, code: KeyCode, shift: bool) -> bool {
+        let panel = &self.panels[self.active];
+        let arch = panel.archive().is_some();
+        let other_arch = self.panels[1 - self.active].archive().is_some();
+        let file = panel.current().is_some_and(|e| !e.is_dir);
+        match (code, shift) {
+            (KeyCode::F(3), false) => file,
+            (KeyCode::F(4), _) => file && !arch,
+            (KeyCode::F(5), false) => !other_arch,
+            (KeyCode::F(6), false) => !arch && !other_arch,
+            (KeyCode::F(2 | 3 | 5 | 6 | 7 | 8), _) => !arch,
+            _ => true,
+        }
+    }
+
     /// Screens that own the window (no menu bar, toolbar or panels): results, sync, Dir Size,
     /// processes, multi-rename.
     pub fn sub_screen(&self) -> bool {
