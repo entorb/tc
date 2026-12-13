@@ -65,6 +65,8 @@ pub(super) fn overlays(ctx: &Context, app: &mut App) {
             (None, Some(info)) => show_info(ctx, &info),
             (None, None) => None,
         },
+        (None, Mode::Ncdu(st)) => (st.draft.as_ref())
+            .and_then(|d| show_ncdu_filter(ctx, (&d.rows, d.focus, d.error.as_deref()))),
         _ => None,
     };
     if let Mode::Sync(s) = &app.mode
@@ -580,6 +582,21 @@ fn filter_types(ui: &mut Ui, form: &FilterForm) -> Option<FormAct> {
         act
     })
     .inner
+}
+
+/// Dir Size scan filter: the fields, what they take, OK / Cancel.
+fn show_ncdu_filter(
+    ctx: &Context,
+    (rows, focus, error): (&[FormRow], usize, Option<&str>),
+) -> Option<FormAct> {
+    or_outside(modal("ncdu-filter").show(ctx, |ui| {
+        ui.set_width(560.0);
+        let x = title_bar(ui, "Scan filter");
+        let act = x.or(form_rows(ui, rows, focus, error));
+        ui.add_space(4.0);
+        ui.label(RichText::new(fmt::NCDU_FILTER_INFO).color(MUTED));
+        act.or(ok_cancel(ui, "Rescan"))
+    }))
 }
 
 /// Properties: the fields, then the mode preview and file info, OK / Cancel.

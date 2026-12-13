@@ -86,11 +86,39 @@ pub fn ncdu_tip(rel: &Path, n: &Node) -> String {
     }
 }
 
-/// Dir Size title: directory, sort and filter.
+/// Dir Size title: directory, sort and the scan filter.
 pub fn ncdu_title(st: &Ncdu) -> String {
     let key = if st.by_files { "count" } else { "size" };
-    format!("{} [{key}]{}", st.path().display(), st.filter.tag())
+    format!(
+        "{} [{key}]{}",
+        st.path().display(),
+        scan_filter_tag(&st.scan_filter)
+    )
 }
+
+/// Active scan filter for the title, so filtered sizes are not taken for full ones.
+fn scan_filter_tag(f: &ncdu::Filter) -> String {
+    let mut parts = Vec::new();
+    if !f.include.is_empty() {
+        parts.push(format!("include {}", f.include));
+    }
+    if !f.exclude.is_empty() {
+        parts.push(format!("exclude {}", f.exclude));
+    }
+    if f.gitignore {
+        parts.push("no gitignored".to_owned());
+    }
+    if parts.is_empty() {
+        String::new()
+    } else {
+        format!("  🔍 filtered: {}", parts.join(", "))
+    }
+}
+
+/// What the scan filter popup's fields take.
+pub const NCDU_FILTER_INFO: &str = "Masks: * any run, ? one character, a name without them \
+     matches exactly; comma separated; empty = all. Include: files only, e.g. *.log,*.mp4. \
+     Exclude: files and dirs (not entered), e.g. .git,node_modules,.venv. Enter rescans.";
 
 /// Dir Size footer: scan progress, else totals and keys.
 /// Scan progress shown centered while Dir Size reads the tree.

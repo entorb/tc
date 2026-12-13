@@ -662,3 +662,30 @@ fn multi_rename_ok_button_applies_from_any_tab() {
     assert!(tmp.path().join("b.txt").is_file());
     assert!(!tmp.path().join("a.txt").exists());
 }
+
+#[test]
+/// Dir Size `/` opens the scan filter popup; typing reaches its egui field.
+fn ncdu_scan_filter_popup_takes_text() {
+    let tmp = tempfile::tempdir().unwrap();
+    std::fs::write(tmp.path().join("a.log"), "x").unwrap();
+    let open = || Panel::open(tmp.path()).unwrap();
+    let mut app = App::new(open(), open());
+    let (ctx, mut look) = (egui::Context::default(), Look::default());
+    let mut run = |app: &mut App, ev: Vec<Event>| frame(&ctx, app, &mut look, ev);
+    run(&mut app, vec![press(Key::Space, Modifiers::CTRL)]);
+    while matches!(&app.mode, Mode::Ncdu(st) if st.scanning()) {
+        run(&mut app, vec![]);
+    }
+    run(&mut app, vec![Event::Text("/".into())]);
+    let shown = run(&mut app, vec![]);
+    assert!(
+        shown.contains("Scan filter") && shown.contains("Skip gitignored"),
+        "{shown}"
+    );
+    run(&mut app, vec![Event::Text("*.log".into())]);
+    run(&mut app, vec![]);
+    assert!(
+        matches!(&app.mode, Mode::Ncdu(st) if st.draft.as_ref().is_some_and(|d| matches!(&d.rows[0], tc_gui::app::FormRow::Text(_, l) if l.text == "*.log"))),
+        "typed mask"
+    );
+}

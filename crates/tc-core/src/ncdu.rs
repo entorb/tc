@@ -2,15 +2,20 @@
 
 pub mod treemap;
 
-use std::ffi::OsString;
+use std::collections::HashMap;
+use std::ffi::{OsStr, OsString};
 use std::fs;
 use std::io::{BufRead, BufReader, Read};
 use std::num::NonZero;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::mpsc;
 use std::thread;
 
+use ignore::{WalkBuilder, WalkState};
+
 use crate::ops::Progress;
+use crate::search::Masks;
 use crate::vfs::{self, Remote};
 
 /// One entry of the tree; a directory sums its children.
@@ -23,6 +28,51 @@ pub struct Node {
     /// Files below (1 for a file), directories not counted.
     pub files: u64,
     pub children: Vec<Node>,
+}
+
+/// What a scan counts; the default counts everything.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Filter {
+    /// File name masks (`*`, `?`, comma separated) counted; empty = all. Directories are
+    /// always entered.
+    pub include: String,
+    /// File and directory name masks left out; excluded directories are not entered.
+    pub exclude: String,
+    /// `.gitignore`, `.git/info/exclude` and the global git excludes apply; `.git` is not
+    /// entered (local scans only).
+    pub gitignore: bool,
+}
+
+impl Filter {
+    pub fn active(&self) -> bool {
+        *self != Filter::default()
+    }
+
+    fn has_masks(&self) -> bool {
+        !self.include.trim().is_empty() || !self.exclude.trim().is_empty()
+    }
+}
+
+/// [`Filter`] masks parsed once.
+struct Rules {
+    include: Masks,
+    exclude: Masks,
+}
+
+impl Rules {
+    fn new(f: &Filter) -> Self {
+        Rules {
+            include: Masks::new(&f.include),
+            exclude: Masks::new(&f.exclude),
+        }
+    }
+
+    /// Entry counted (a file) or entered (a directory).
+    fn keep(&self, name: &OsStr, dir: bool) -> bool {
+        let name = name.to_string_lossy();
+        (self.exclude.is_empty() || !self.exclude.matches(&name))
+            && (dir || self.include.matches(&name))
+    }
 }
 
 /// Most worker threads of a scan; more rarely helps, `read_dir` latency is the bottleneck.
@@ -39,12 +89,15 @@ struct Item {
 type List<'a> = dyn Fn(&Path) -> Vec<Item> + Sync + 'a;
 
 /// Scan `dir` recursively (symlinks not followed, unreadable parts count 0), children sorted
-/// by size. Subdirectories go to worker threads while one is free. `p.files`, `p.dirs` and
-/// `p.dirs_done` count live; stops early on `p.cancel`.
+/// by size; only what passes `f` counts. Subdirectories go to worker threads while one is
+/// free. `p.files`, `p.dirs` and `p.dirs_done` count live; stops early on `p.cancel`.
 // shortcut: thread count is automatic, spinning disks may seek more; upgrade with a thread option
-pub fn scan(dir: &Path, p: &Progress) -> Node {
+pub fn scan(dir: &Path, f: &Filter, p: &Progress) -> Node {
     let threads = thread::available_parallelism().map_or(1, NonZero::get);
-    walk(dir, p, threads.min(MAX_THREADS), &|d| {
+    if f.gitignore {
+        return scan_git(dir, f, p, threads.min(MAX_THREADS));
+    }
+    walk(dir, p, threads.min(MAX_THREADS), &Rules::new(f), &|d| {
         let items = fs::read_dir(d).into_iter().flatten().flatten();
         items
             .map(|i| Item {
@@ -56,9 +109,93 @@ pub fn scan(dir: &Path, p: &Progress) -> Node {
     })
 }
 
-/// Like [`scan`] on a remote `dir`: one `find` on the server if it can run commands (GNU find),
-/// else a walk with parallel listings, which hides the network latency of each request.
-pub fn scan_remote(r: &dyn Remote, dir: &Path, p: &Progress) -> Node {
+/// [`scan`] honoring git ignores: the `ignore` crate's parallel walk, then the tree built from
+/// the entries grouped by directory.
+fn scan_git(dir: &Path, f: &Filter, p: &Progress, threads: usize) -> Node {
+    let rules = Rules::new(f);
+    let mut b = WalkBuilder::new(dir);
+    b.standard_filters(false)
+        .git_ignore(true)
+        .git_exclude(true)
+        .git_global(true)
+        .parents(true)
+        .threads(threads)
+        .filter_entry(move |d| {
+            let is_dir = d.file_type().is_some_and(|t| t.is_dir());
+            d.depth() == 0
+                || !(is_dir && d.file_name() == ".git") && rules.keep(d.file_name(), is_dir)
+        });
+    let (tx, rx) = mpsc::channel();
+    p.dirs.fetch_add(1, Ordering::Relaxed);
+    b.build_parallel().run(|| {
+        let tx = tx.clone();
+        Box::new(move |e| {
+            if p.cancel.load(Ordering::Relaxed) {
+                return WalkState::Quit;
+            }
+            // Err: unreadable directory
+            if let Ok(e) = e
+                && e.depth() > 0
+                && let Some(parent) = e.path().parent()
+            {
+                let dir = e.file_type().is_some_and(|t| t.is_dir());
+                let n = if dir { &p.dirs } else { &p.files };
+                n.fetch_add(1, Ordering::Relaxed);
+                let size = if dir {
+                    0
+                } else {
+                    e.metadata().map_or(0, |m| m.len())
+                };
+                let name = e.file_name().to_owned();
+                // Err: the receiver is gone only after `run` returns
+                let _ = tx.send((parent.to_owned(), Item { name, dir, size }));
+            }
+            WalkState::Continue
+        })
+    });
+    drop(tx);
+    let mut kids: HashMap<PathBuf, Vec<Item>> = HashMap::new();
+    for (parent, item) in rx {
+        kids.entry(parent).or_default().push(item);
+    }
+    let mut node = assemble(dir, &mut kids, p);
+    node.name = dir.file_name().unwrap_or(dir.as_os_str()).to_owned();
+    node
+}
+
+/// Directory `dir` from the walked entries grouped by parent.
+fn assemble(dir: &Path, kids: &mut HashMap<PathBuf, Vec<Item>>, p: &Progress) -> Node {
+    let mut node = Node {
+        is_dir: true,
+        ..Node::default()
+    };
+    for item in kids.remove(dir).unwrap_or_default() {
+        let child = if item.dir {
+            let mut c = assemble(&dir.join(&item.name), kids, p);
+            c.name = item.name;
+            c
+        } else {
+            Node {
+                name: item.name,
+                size: item.size,
+                files: 1,
+                ..Node::default()
+            }
+        };
+        node.children.push(child);
+    }
+    finish(&mut node);
+    p.dirs_done.fetch_add(1, Ordering::Relaxed);
+    node
+}
+
+/// Like [`scan`] on a remote `dir`: one `find` on the server if it can run commands (GNU find)
+/// and no masks are set, else a walk with parallel listings, which hides the network latency
+/// of each request. `f.gitignore` does not apply.
+pub fn scan_remote(r: &dyn Remote, dir: &Path, f: &Filter, p: &Progress) -> Node {
+    if f.has_masks() {
+        return walk_remote(r, dir, f, p);
+    }
     let quoted = vfs::sh_quote(&vfs::rpath(dir));
     let cmd = format!(r"find {quoted} -mindepth 1 -printf '%y %s %P\0'");
     let mut found = None;
@@ -70,28 +207,35 @@ pub fn scan_remote(r: &dyn Remote, dir: &Path, p: &Progress) -> Node {
     let mut node = match found {
         Some(node) => node,
         None if p.cancel.load(Ordering::Relaxed) => Node::default(),
-        None => {
-            return walk(dir, p, MAX_THREADS, &|d| {
-                let entries = r.list(&vfs::rpath(d)).unwrap_or_default();
-                entries
-                    .into_iter()
-                    .map(|e| Item {
-                        dir: e.is_dir && !e.is_symlink,
-                        size: e.size,
-                        name: e.name,
-                    })
-                    .collect()
-            });
-        }
+        None => return walk_remote(r, dir, f, p),
     };
     node.name = dir.file_name().unwrap_or(dir.as_os_str()).to_owned();
     node
 }
 
-fn walk(dir: &Path, p: &Progress, threads: usize, list: &List) -> Node {
+fn walk_remote(r: &dyn Remote, dir: &Path, f: &Filter, p: &Progress) -> Node {
+    walk(dir, p, MAX_THREADS, &Rules::new(f), &|d| {
+        let entries = r.list(&vfs::rpath(d)).unwrap_or_default();
+        entries
+            .into_iter()
+            .map(|e| Item {
+                dir: e.is_dir && !e.is_symlink,
+                size: e.size,
+                name: e.name,
+            })
+            .collect()
+    })
+}
+
+fn walk(dir: &Path, p: &Progress, threads: usize, rules: &Rules, list: &List) -> Node {
     let free = AtomicUsize::new(threads - 1);
     p.dirs.fetch_add(1, Ordering::Relaxed);
-    let mut node = scan_dir(dir, p, &free, list);
+    let list = |d: &Path| {
+        let mut items = list(d);
+        items.retain(|i| rules.keep(&i.name, i.dir));
+        items
+    };
+    let mut node = scan_dir(dir, p, &free, &list);
     node.name = dir.file_name().unwrap_or(dir.as_os_str()).to_owned();
     node
 }
@@ -358,7 +502,7 @@ mod tests {
             .unwrap()
             .set_len(1 << 40)
             .unwrap();
-        let mut root = scan(tmp.path(), &Progress::default());
+        let mut root = scan(tmp.path(), &Filter::default(), &Progress::default());
         assert_eq!((root.size, root.files), ((1 << 40) + 6, 4));
         assert_eq!(root.children[0].name, "big");
         assert_eq!((root.children[1].size, root.children[1].files), (6, 3));
@@ -376,7 +520,7 @@ mod tests {
             fs::write(sub.join("f"), "abc").unwrap();
         }
         let p = Progress::default();
-        let mut root = scan(tmp.path(), &p);
+        let mut root = scan(tmp.path(), &Filter::default(), &p);
         assert_eq!((root.size, root.files), (60, 20));
         let dirs = p.dirs.load(Ordering::Relaxed);
         assert_eq!((dirs, p.dirs_done.load(Ordering::Relaxed)), (41, 41));
@@ -394,6 +538,93 @@ mod tests {
         );
         remove(&mut root, &[], 0);
         assert_eq!((root.size, root.children.len()), (57, 19));
+    }
+
+    fn tree(files: &[(&str, &str)]) -> tempfile::TempDir {
+        let tmp = tempfile::tempdir().unwrap();
+        for (path, text) in files {
+            let path = tmp.path().join(path);
+            fs::create_dir_all(path.parent().unwrap()).unwrap();
+            fs::write(path, text).unwrap();
+        }
+        tmp
+    }
+
+    fn names(n: &Node) -> Vec<&str> {
+        let mut v: Vec<_> = n
+            .children
+            .iter()
+            .map(|c| c.name.to_str().unwrap())
+            .collect();
+        v.sort_unstable();
+        v
+    }
+
+    #[test]
+    fn filter_includes_files_and_prunes_excluded_dirs() {
+        let tmp = tree(&[
+            ("a.log", "12"),
+            ("b.txt", "123"),
+            ("sub/c.LOG", "1"),
+            ("sub/d.txt", "1"),
+            ("node_modules/e.log", "1234"),
+            ("x.log.bak", "1"),
+        ]);
+        let f = Filter {
+            include: "*.log".into(),
+            exclude: "node_modules, *.bak".into(),
+            gitignore: false,
+        };
+        let root = scan(tmp.path(), &f, &Progress::default());
+        assert_eq!((root.size, root.files), (3, 2));
+        assert_eq!(names(&root), ["a.log", "sub"]);
+        // exact names: `sub` excluded as a directory, files too
+        let f = Filter {
+            exclude: "sub,b.txt".into(),
+            ..Filter::default()
+        };
+        let root = scan(tmp.path(), &f, &Progress::default());
+        assert_eq!(names(&root), ["a.log", "node_modules", "x.log.bak"]);
+    }
+
+    #[test]
+    fn filter_skips_gitignored_and_dot_git() {
+        let tmp = tree(&[
+            (".gitignore", "target/\n*.tmp\n"),
+            (".git/HEAD", "ref"),
+            (".git/info/exclude", "secret\n"),
+            ("src/main.rs", "12345"),
+            ("src/x.tmp", "1"),
+            ("target/big", "1234567890"),
+            ("secret", "1"),
+            ("deep/a/b/c.rs", "12"),
+        ]);
+        let f = Filter {
+            gitignore: true,
+            ..Filter::default()
+        };
+        let p = Progress::default();
+        let root = scan(tmp.path(), &f, &p);
+        assert_eq!(names(&root), [".gitignore", "deep", "src"]);
+        assert_eq!((root.size, root.files), (14 + 5 + 2, 3));
+        let deep = root.children.iter().find(|c| c.name == "deep").unwrap();
+        assert_eq!(
+            (deep.size, deep.children[0].children[0].name.to_str()),
+            (2, Some("b"))
+        );
+        // root, src, deep, a, b
+        let dirs = p.dirs.load(Ordering::Relaxed);
+        assert_eq!((dirs, p.dirs_done.load(Ordering::Relaxed)), (5, 5));
+        // masks apply too; a subdirectory rescan still reads the parent's .gitignore
+        let f = Filter {
+            include: "*.rs,*.tmp".into(),
+            exclude: "deep".into(),
+            gitignore: true,
+        };
+        let src = scan(&tmp.path().join("src"), &f, &Progress::default());
+        assert_eq!((src.size, names(&src)), (5, vec!["main.rs"]));
+        let root = scan(tmp.path(), &f, &Progress::default());
+        assert_eq!(names(&root), ["src"]);
     }
 
     #[test]

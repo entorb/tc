@@ -1,7 +1,8 @@
 //! Dir Size: directory size tree, marks, delete, panelize.
 
-use crate::app::widgets::list_step;
-use crate::app::{App, Filter, Mode, REMOTE, delete_question, delete_text};
+use super::top::Draft;
+use crate::app::widgets::{form_text, list_step};
+use crate::app::{App, FormRow, Mode, REMOTE, delete_question, delete_text};
 use crate::fmt;
 use crate::{KeyCode, KeyEvent, KeyModifiers};
 use std::collections::{HashMap, HashSet};
@@ -29,9 +30,12 @@ pub struct Ncdu {
     pub(in crate::app) path: Vec<usize>,
     /// Row in `view`.
     pub sel: usize,
-    /// Indices into the browsed directory's children shown (all, or those matching `filter`).
+    /// Indices into the browsed directory's children shown.
     pub(in crate::app) view: Vec<usize>,
-    pub filter: Filter,
+    /// What the scan counts (`/`).
+    pub scan_filter: ncdu::Filter,
+    /// Scan filter popup while open.
+    pub draft: Option<Draft>,
     /// Show file count (value, share, bar) instead of size.
     pub by_files: bool,
     /// Path of the running rescan to swap into `root`; `None` for the first scan.
@@ -212,7 +216,6 @@ impl Ncdu {
             ncdu::remove(&mut self.root, at, i);
             if browsed {
                 self.path.truncate(at.len());
-                self.filter = Filter::default();
                 self.marked.clear();
                 self.resort();
             }
@@ -223,13 +226,9 @@ impl Ncdu {
         self.rebuild();
     }
 
-    /// Recompute the shown entries after a sort, a filter or a change of the tree.
+    /// Recompute the shown entries after a sort or a change of the tree.
     pub(in crate::app) fn rebuild(&mut self) {
-        let filter = &self.filter;
-        self.view = (self.current().children.iter().enumerate())
-            .filter(|(_, n)| filter.matches(&n.name.to_string_lossy()))
-            .map(|(i, _)| i)
-            .collect();
+        self.view = (0..self.current().children.len()).collect();
         self.sel = self.sel.min(self.view.len().saturating_sub(1));
         self.map = None;
         self.pick = None;
@@ -318,14 +317,12 @@ impl Ncdu {
                 if let Some(i) = self.selected_index() {
                     self.path.push(i);
                 }
-                self.filter = Filter::default();
                 self.resort();
             }
             KeyCode::Backspace | KeyCode::Left => {
                 self.marked.clear();
                 if let Some(i) = self.path.pop() {
                     let name = self.current().children[i].name.clone();
-                    self.filter = Filter::default();
                     self.resort();
                     self.sel = self
                         .current()
@@ -353,9 +350,56 @@ impl Ncdu {
         self.job = Some(spawn_scan(
             self.path(),
             self.remote.clone(),
+            self.scan_filter.clone(),
             self.progress.clone(),
         ));
         self.marked.clear();
+    }
+
+    /// `/`: the scan filter popup, prefilled with the active filter.
+    fn draft_open(&mut self) {
+        let f = &self.scan_filter;
+        self.draft = Some(Draft {
+            rows: vec![
+                FormRow::Text(F_INCLUDE, f.include.clone().into()),
+                FormRow::Text(F_EXCLUDE, f.exclude.clone().into()),
+                FormRow::Check(F_GITIGNORE, f.gitignore),
+            ],
+            focus: 0,
+            error: None,
+        });
+    }
+
+    /// Popup keys: Tab / Up / Down move, Space toggles, Enter applies and rescans from the
+    /// top, Esc cancels. `Err`: a hint to show (gitignore on a remote panel).
+    fn draft_key(&mut self, key: KeyEvent) -> Result<(), &'static str> {
+        let Some(mut d) = self.draft.take() else {
+            return Ok(());
+        };
+        let n = d.rows.len();
+        match key.code {
+            KeyCode::Esc => return Ok(()),
+            KeyCode::Enter => {
+                let gitignore = matches!(d.rows.get(2), Some(FormRow::Check(_, true)));
+                if gitignore && self.remote.is_some() {
+                    self.draft = Some(d);
+                    return Err("Skip gitignored is not available on remote panels.");
+                }
+                self.scan_filter = ncdu::Filter {
+                    include: form_text(&d.rows, F_INCLUDE).trim().to_owned(),
+                    exclude: form_text(&d.rows, F_EXCLUDE).trim().to_owned(),
+                    gitignore,
+                };
+                self.path.clear();
+                self.rescan();
+                return Ok(());
+            }
+            KeyCode::Tab | KeyCode::Down => d.focus = (d.focus + 1) % n,
+            KeyCode::BackTab | KeyCode::Up => d.focus = (d.focus + n - 1) % n,
+            _ => d.rows[d.focus].key(key),
+        }
+        self.draft = Some(d);
+        Ok(())
     }
 
     /// A finished scan: the first one is the tree, a rescan replaces the browsed directory.
@@ -410,13 +454,19 @@ impl Ncdu {
 pub(in crate::app) fn spawn_scan(
     dir: PathBuf,
     remote: Option<Arc<dyn Remote>>,
+    f: ncdu::Filter,
     p: Arc<ops::Progress>,
 ) -> thread::JoinHandle<Node> {
     thread::spawn(move || match remote {
-        Some(r) => ncdu::scan_remote(r.as_ref(), &dir, &p),
-        None => ncdu::scan(&dir, &p),
+        Some(r) => ncdu::scan_remote(r.as_ref(), &dir, &f, &p),
+        None => ncdu::scan(&dir, &f, &p),
     })
 }
+
+// Scan filter popup row labels.
+const F_INCLUDE: &str = "Include";
+const F_EXCLUDE: &str = "Exclude";
+const F_GITIGNORE: &str = "Skip gitignored";
 
 impl App {
     /// Ctrl+Space: Dir Size of the active panel's directory.
@@ -432,7 +482,12 @@ impl App {
     /// Scan `dir` in a worker and show its Dir Size.
     pub(in crate::app) fn scan_ncdu(&mut self, dir: PathBuf, remote: Option<Arc<dyn Remote>>) {
         let progress = Arc::new(ops::Progress::default());
-        let job = spawn_scan(dir.clone(), remote.clone(), progress.clone());
+        let job = spawn_scan(
+            dir.clone(),
+            remote.clone(),
+            ncdu::Filter::default(),
+            progress.clone(),
+        );
         self.mode = Mode::Ncdu(Ncdu {
             remote,
             deleting: None,
@@ -442,7 +497,8 @@ impl App {
             path: Vec::new(),
             sel: 0,
             view: Vec::new(),
-            filter: Filter::default(),
+            scan_filter: ncdu::Filter::default(),
+            draft: None,
             by_files: false,
             splice: None,
             job: Some(job),
@@ -460,13 +516,17 @@ impl App {
         if st.confirm.is_some() {
             return self.ncdu_confirm_key(st, key.code);
         }
-        let pick = st.live_pick().cloned();
-        st.pick = None;
-        if !st.scanning() && st.filter.key(key) {
-            st.rebuild();
+        if st.draft.is_some() {
+            if let Err(hint) = st.draft_key(key) {
+                self.ncdu = Some(st);
+                self.mode = Mode::Message(hint.into());
+                return;
+            }
             self.mode = Mode::Ncdu(st);
             return;
         }
+        let pick = st.live_pick().cloned();
+        st.pick = None;
         match key.code {
             KeyCode::Esc | KeyCode::Char('q') | KeyCode::F(10) => {
                 st.progress.cancel.store(true, Ordering::Relaxed);
@@ -497,6 +557,7 @@ impl App {
                 return;
             }
             KeyCode::Char('i') => return self.ncdu_info(st),
+            KeyCode::Char('/') => st.draft_open(),
             KeyCode::Char('p') => return self.ncdu_panelize(st),
             code => st.key(code, self.page),
         }
@@ -727,23 +788,64 @@ mod tests {
         let (rel, n) = st.map_node(x.x + x.w / 2.0, x.y + x.h / 2.0).unwrap();
         assert_eq!((rel, n.size), (PathBuf::from("d").join("x"), 10));
         assert!(st.map_node(-1.0, 0.0).is_none());
-        // filtered-out entry has no row
-        st.filter.line.text = "b".into();
-        let b = st
-            .current()
-            .children
-            .iter()
-            .position(|c| c.name == "b")
-            .unwrap();
-        st.treemap(100.0, 50.0, 1, 0.0, 0.0);
-        st.rebuild();
-        assert!(st.map.is_none());
-        st.treemap(100.0, 50.0, 1, 0.0, 0.0);
-        let (_, tiles) = st.map.as_ref().unwrap();
-        let ta = tiles.iter().find(|t| t.depth == 0 && t.top != b).unwrap();
-        assert_eq!(st.map_row(ta.x + 0.5, ta.y + 0.5), None);
-        let tb = tiles.iter().find(|t| t.top == b).unwrap();
-        assert_eq!(st.map_row(tb.x + 0.5, tb.y + 0.5), Some(0));
+    }
+
+    #[test]
+    fn ncdu_scan_filter_popup_rescans_with_masks() {
+        let tmp = tempfile::tempdir().unwrap();
+        std::fs::create_dir(tmp.path().join("node_modules")).unwrap();
+        std::fs::write(tmp.path().join("node_modules").join("x.log"), "xxxx").unwrap();
+        std::fs::write(tmp.path().join("a.log"), "xx").unwrap();
+        std::fs::write(tmp.path().join("b.txt"), "x").unwrap();
+        let mut app = ncdu_app(tmp.path());
+        let size = |app: &App| match &app.mode {
+            Mode::Ncdu(st) => st.root.size,
+            _ => panic!("not in ncdu"),
+        };
+        assert_eq!(size(&app), 7);
+        key(&mut app, KeyCode::Char('/'));
+        type_keys(&mut app, "*.log");
+        key(&mut app, KeyCode::Tab);
+        type_keys(&mut app, "node_modules");
+        // Esc drops the draft, the tree stays
+        key(&mut app, KeyCode::Esc);
+        assert!(matches!(&app.mode, Mode::Ncdu(st) if st.draft.is_none() && !st.scanning()));
+        key(&mut app, KeyCode::Char('/'));
+        type_keys(&mut app, "*.log");
+        key(&mut app, KeyCode::Down);
+        type_keys(&mut app, "node_modules");
+        key(&mut app, KeyCode::Enter);
+        while matches!(&app.mode, Mode::Ncdu(st) if st.scanning()) {
+            app.tick();
+        }
+        assert_eq!(size(&app), 2);
+        let Mode::Ncdu(st) = &app.mode else { panic!() };
+        assert_eq!(
+            (
+                st.scan_filter.include.as_str(),
+                st.scan_filter.exclude.as_str()
+            ),
+            ("*.log", "node_modules")
+        );
+        assert!(crate::fmt::ncdu_title(st).contains("exclude node_modules"));
+        // reopened prefilled; clearing both fields counts everything again
+        key(&mut app, KeyCode::Char('/'));
+        let Mode::Ncdu(st) = &app.mode else { panic!() };
+        assert!(
+            matches!(&st.draft.as_ref().unwrap().rows[0], crate::app::FormRow::Text(_, l) if l.text == "*.log")
+        );
+        for _ in 0..5 {
+            key(&mut app, KeyCode::Backspace);
+        }
+        key(&mut app, KeyCode::Tab);
+        for _ in 0.."node_modules".len() {
+            key(&mut app, KeyCode::Backspace);
+        }
+        key(&mut app, KeyCode::Enter);
+        while matches!(&app.mode, Mode::Ncdu(st) if st.scanning()) {
+            app.tick();
+        }
+        assert_eq!(size(&app), 7);
     }
 
     #[test]
@@ -919,41 +1021,6 @@ mod tests {
     }
 
     #[test]
-    fn slash_filters_ncdu_and_acts_on_shown_rows_only() {
-        let tmp = tempfile::tempdir().unwrap();
-        for (n, size) in [("Alpha", 30), ("beta", 20), ("gamma", 10)] {
-            std::fs::write(tmp.path().join(n), "x".repeat(size)).unwrap();
-        }
-        let mut app = two_panels(tmp.path(), tmp.path());
-        with(&mut app, KeyCode::Char(' '), KeyModifiers::CONTROL);
-        while matches!(&app.mode, Mode::Ncdu(st) if st.scanning()) {
-            app.tick();
-        }
-        let shown = |app: &App| match &app.mode {
-            Mode::Ncdu(st) => st
-                .shown()
-                .map(|n| n.name.to_string_lossy().into_owned())
-                .collect::<Vec<_>>(),
-            _ => panic!("not in ncdu"),
-        };
-        key(&mut app, KeyCode::Char('/'));
-        type_keys(&mut app, "AM");
-        assert_eq!(shown(&app), ["gamma"]);
-        key(&mut app, KeyCode::Enter);
-        // delete acts on the shown row, not on the first child
-        key(&mut app, KeyCode::F(8));
-        key(&mut app, KeyCode::Char('p'));
-        wait(&mut app);
-        app.tick();
-        assert!(!tmp.path().join("gamma").exists() && tmp.path().join("Alpha").exists());
-        assert!(shown(&app).is_empty());
-        key(&mut app, KeyCode::Esc);
-        assert_eq!(shown(&app), ["Alpha", "beta"]);
-        key(&mut app, KeyCode::Esc);
-        assert!(matches!(app.mode, Mode::Normal));
-    }
-
-    #[test]
     fn ncdu_info_popup_and_back() {
         let tmp = tempfile::tempdir().unwrap();
         std::fs::write(tmp.path().join("f"), "abc").unwrap();
@@ -1054,6 +1121,33 @@ mod tests {
     }
 
     /// Dir Size on a remote panel: scan, view, `:` over ssh and permanent delete.
+    #[test]
+    fn remote_ncdu_gitignore_is_a_hint() {
+        let left = tempfile::tempdir().unwrap();
+        let mem = tc_core::vfs::mem::Mem::new();
+        mem.put("/f", b"xyz");
+        let mut app = two_panels(left.path(), left.path());
+        app.active = 1;
+        app.panels[1].open_remote(mem.clone(), "/".into()).unwrap();
+        settle(&mut app);
+        with(&mut app, KeyCode::Char(' '), KeyModifiers::CONTROL);
+        while matches!(&app.mode, Mode::Ncdu(st) if st.scanning()) {
+            app.tick();
+        }
+        // gitignore is local only: a hint, the popup stays after it
+        key(&mut app, KeyCode::Char('/'));
+        key(&mut app, KeyCode::Up);
+        key(&mut app, KeyCode::Char(' '));
+        key(&mut app, KeyCode::Enter);
+        assert!(matches!(&app.mode, Mode::Message(t) if t.contains("remote")));
+        key(&mut app, KeyCode::Esc);
+        app.tick();
+        key(&mut app, KeyCode::Esc);
+        assert!(
+            matches!(&app.mode, Mode::Ncdu(st) if st.draft.is_none() && !st.scan_filter.active())
+        );
+    }
+
     #[test]
     fn remote_ncdu_view_cmd_and_delete() {
         let left = tempfile::tempdir().unwrap();

@@ -87,6 +87,7 @@ impl Mode {
             Mode::Settings(f) => Some((&f.rows, &mut f.focus)),
             Mode::Props(f) => Some((&f.rows, &mut f.focus)),
             Mode::Top(p) => p.draft.as_mut().map(|d| (d.rows.as_slice(), &mut d.focus)),
+            Mode::Ncdu(st) => st.draft.as_mut().map(|d| (d.rows.as_slice(), &mut d.focus)),
             Mode::Filter(f) => Some((&f.rows, &mut f.focus)),
             Mode::ConnEdit(f) => Some((&f.rows, &mut f.focus)),
             _ => None,
@@ -125,6 +126,7 @@ impl Mode {
             Mode::BookmarkEdit(f) => f.line_mut(),
             Mode::Filter(f) => text_row(&mut f.rows, f.focus),
             Mode::ConnEdit(f) => text_row(&mut f.rows, f.focus),
+            Mode::Ncdu(st) => (st.draft.as_mut()).and_then(|d| text_row(&mut d.rows, d.focus)),
             Mode::Top(p) => p
                 .every_edit
                 .as_mut()

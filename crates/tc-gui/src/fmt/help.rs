@@ -221,8 +221,15 @@ Left            parent directory
 Tab             show and sort by size / file count (count
                 mode treemap: dirs only by file count, 2 levels)
 F5              rescan the browsed directory, totals above update
-/               filter the entries by name: Enter keeps,
-                Esc clears; 🔍 on the Name column while active
+/               scan filter popup, Enter rescans from the top:
+                Include: file masks counted (*.log,*.mp4),
+                Exclude: file and dir masks left out, dirs not
+                entered (.git,node_modules); a name without * ?
+                matches exactly; Skip gitignored: .gitignore,
+                .git/info/exclude, global excludes, no .git
+                (local only). Title shows 🔍 filtered while set
+                Popup: Tab / Up / Down field, Space toggle,
+                Esc cancel
 Wheel           move cursor 3 entries
 
 == Files ==

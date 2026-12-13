@@ -259,11 +259,6 @@ pub(super) fn draw_ncdu(ui: &mut Ui, app: &mut App) {
         .collect();
     let sel = st.sel;
     let size = if st.by_files { "Files" } else { "Size" };
-    let name = if st.filter.active() {
-        "Name 🔍"
-    } else {
-        "Name"
-    };
     let list = |ui: &mut Ui| {
         let cols = [
             Column::exact(10.0),
@@ -272,7 +267,7 @@ pub(super) fn draw_ncdu(ui: &mut Ui, app: &mut App) {
             Column::exact(100.0),
             Column::remainder().clip(true),
         ];
-        let titles = ["", size, "Share", "", name];
+        let titles = ["", size, "Share", "", "Name"];
         click_table(
             ui,
             &cols,

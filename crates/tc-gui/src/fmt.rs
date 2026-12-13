@@ -28,7 +28,8 @@ pub use help::{
     help, help_filter, help_line, key_help,
 };
 pub use ncdu::{
-    NcduCols, kind_rgb, ncdu_cols, ncdu_footer, ncdu_info, ncdu_progress, ncdu_tip, ncdu_title,
+    NCDU_FILTER_INFO, NcduCols, kind_rgb, ncdu_cols, ncdu_footer, ncdu_info, ncdu_progress,
+    ncdu_tip, ncdu_title,
 };
 pub use top::{
     Chart, PROC_COLS, ProcInfo, proc_col_key, proc_filter_tag, proc_row, top_charts, top_confirm,

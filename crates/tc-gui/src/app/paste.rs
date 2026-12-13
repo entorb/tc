@@ -81,7 +81,6 @@ impl App {
     fn typed_line(&mut self) -> Option<&mut LineEdit> {
         let f = match &mut self.mode {
             Mode::Top(p) => return p.every_edit.as_mut(),
-            Mode::Ncdu(st) => &mut st.filter,
             Mode::Found(f) => &mut f.filter,
             _ => &mut self.list_filter,
         };
