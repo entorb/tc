@@ -260,7 +260,7 @@ mod tests {
     use crate::{KeyCode, KeyEvent, KeyModifiers};
     use std::fs;
     use std::path::Path;
-    use std::time::{Duration, SystemTime};
+    use std::time::{Duration, UNIX_EPOCH};
     use tc_core::panel::Panel;
     use tc_core::sync::Status;
 
@@ -270,7 +270,8 @@ mod tests {
 
     fn put(p: &Path, text: &str, age: u64) {
         fs::write(p, text).unwrap();
-        let t = SystemTime::now() - Duration::from_secs(age);
+        // fixed base: per-file `now()` can cross a second, so equal ages would differ
+        let t = UNIX_EPOCH + Duration::from_secs(1_700_000_000 - age);
         let f = fs::File::options().write(true).open(p).unwrap();
         f.set_modified(t).unwrap();
     }
