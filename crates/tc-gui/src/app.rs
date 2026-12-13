@@ -568,7 +568,9 @@ impl App {
                 exit,
                 step,
             } => match key.code {
-                KeyCode::Char('r' | 'R') if step == Step::Changed => self.reload_editor(editor),
+                KeyCode::Char('r' | 'R') if matches!(step, Step::Changed { .. }) => {
+                    self.reload_editor(editor)
+                }
                 // Enter answers yes, except over another program's changes
                 KeyCode::Enter if step == Step::Encoding => {
                     self.next_save_prompt(editor, exit, true, false)
@@ -576,8 +578,13 @@ impl App {
                 KeyCode::Char(c @ ('y' | 'Y' | 'n' | 'N')) => {
                     let yes = c.eq_ignore_ascii_case(&'y');
                     match step {
-                        Step::Changed if yes => self.save_prompts(editor, exit, to_utf8, true),
-                        Step::Changed => {
+                        Step::Changed {
+                            ask_encoding,
+                            format,
+                        } if yes => {
+                            self.overwrite_disk(editor, exit, to_utf8, ask_encoding, format)
+                        }
+                        Step::Changed { .. } => {
                             self.mode = Mode::Edit {
                                 editor,
                                 error: None,

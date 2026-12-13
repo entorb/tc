@@ -74,6 +74,11 @@ impl Editor {
         self.disk_mtime().is_some_and(|t| Some(t) != self.mtime)
     }
 
+    /// The user chose to overwrite the file as it is on disk now: no conflict until it changes again.
+    pub fn accept_disk(&mut self) {
+        self.mtime = self.disk_mtime();
+    }
+
     /// Modification time of the file on disk now.
     pub fn disk_mtime(&self) -> Option<SystemTime> {
         fs::metadata(&self.path).and_then(|m| m.modified()).ok()

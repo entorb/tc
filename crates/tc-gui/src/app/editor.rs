@@ -55,8 +55,12 @@ const PREVIEW_LINES: usize = 30;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Step {
-    /// The file changed on disk since it was opened.
-    Changed,
+    /// The file changed on disk since it was opened or last accepted. Overwriting goes on
+    /// with the encoding question unless it was answered, or saves with the `format` chosen.
+    Changed {
+        ask_encoding: bool,
+        format: Option<bool>,
+    },
     Encoding,
     /// Save formatting applied as `undo` undo steps; `preview` shows what it changes.
     Format {
@@ -786,7 +790,10 @@ impl App {
                         editor,
                         to_utf8: false,
                         exit: false,
-                        step: Step::Changed,
+                        step: Step::Changed {
+                            ask_encoding: true,
+                            format: None,
+                        },
                     };
                 } else {
                     self.reload_editor(editor);
@@ -844,10 +851,30 @@ impl App {
                 editor,
                 to_utf8,
                 exit,
-                step: Step::Changed,
+                step: Step::Changed {
+                    ask_encoding,
+                    format: None,
+                },
             };
         } else {
             self.save_prompts(editor, exit, to_utf8, ask_encoding);
+        }
+    }
+
+    /// `y` on the changed-on-disk question: that disk revision is accepted, the save goes on
+    /// where it was asked (encoding, formatting preview, or the save itself).
+    pub(super) fn overwrite_disk(
+        &mut self,
+        mut editor: Editor,
+        exit: bool,
+        to_utf8: bool,
+        ask_encoding: bool,
+        format: Option<bool>,
+    ) {
+        editor.accept_disk();
+        match format {
+            Some(format) => self.spawn_save(editor, to_utf8, format, exit),
+            None => self.save_prompts(editor, exit, to_utf8, ask_encoding),
         }
     }
 
@@ -915,6 +942,19 @@ impl App {
         };
         if !format {
             (0..undo).for_each(|_| editor.undo());
+        }
+        // the file can change while the preview is open
+        if editor.changed_on_disk() {
+            self.mode = Mode::AskSave {
+                editor,
+                to_utf8,
+                exit,
+                step: Step::Changed {
+                    ask_encoding: false,
+                    format: Some(format),
+                },
+            };
+            return;
         }
         self.spawn_save(editor, to_utf8, format, exit);
     }

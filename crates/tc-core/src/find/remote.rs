@@ -26,7 +26,7 @@ pub fn remote_command(root: &str, q: &Query) -> String {
                 rel if x.contains('/') => {
                     format!("-type d -path {}", sh_quote(&format!("{base}/{rel}")))
                 }
-                mask => format!("{name} {}", sh_quote(mask)),
+                mask => format!("{name} {}", sh_quote(&glob_escape(mask))),
             })
             .collect();
         c += &format!(" \\( \\( {} \\) -prune \\) -o", tests.join(" -o "));
@@ -42,7 +42,7 @@ fn remote_conds(q: &Query) -> Vec<String> {
     let any = |masks: &str| -> Option<String> {
         let tests: Vec<String> = (masks.split([',', ' ']))
             .filter(|m| !m.is_empty())
-            .map(|m| format!("{name} {}", sh_quote(m)))
+            .map(|m| format!("{name} {}", sh_quote(&glob_escape(m))))
             .collect();
         (!tests.is_empty()).then(|| format!("\\( {} \\)", tests.join(" -o ")))
     };
@@ -71,6 +71,18 @@ fn remote_conds(q: &Query) -> Vec<String> {
         conds.push(remote_grep(c));
     }
     conds
+}
+
+/// `find -name` pattern of a mask: only `*` and `?` are wildcards ([`crate::search::Masks`]),
+/// `[`, `]` and `\` match literally.
+fn glob_escape(mask: &str) -> String {
+    mask.chars().fold(String::new(), |mut out, c| {
+        if matches!(c, '[' | ']' | '\\') {
+            out.push('\\');
+        }
+        out.push(c);
+        out
+    })
 }
 
 /// `grep` as a `find` test: `-I` skips binary files, `-F` plain text, `-E` extended regex
@@ -193,6 +205,13 @@ mod tests {
         assert!(c.contains("-iname 'node_modules' -o -iname '.venv' \\) -prune"));
         assert!(c.contains("-iname '*.rs' -o -iname '*.toml'"));
         assert!(c.contains("-size +0c") && c.contains("-size -11c"));
+        let q = Query {
+            exclude: vec!["a[1]".into()],
+            mask: "*[x]?".into(),
+            ..Query::default()
+        };
+        let c = remote_command("/", &q);
+        assert!(c.contains(r"-iname 'a\[1\]' \) -prune") && c.contains(r"-iname '*\[x\]?'"));
         assert!(c.ends_with("-printf '%y %s %T@ %P\\0' \\)"));
         let after = Query {
             after: Some(Timestamp::from_second(100).unwrap()),

@@ -485,13 +485,13 @@ impl App {
 
     /// Find files form: Enter / F10 searches, F2-F5 show a tab, Tab/Up/Down move, Space
     /// toggles, Esc / F9 cancel.
-    /// Earlier values of find text field `label`: newest first, unique, non-empty, at most
+    /// Earlier values of find text field `label` as typed: newest first, unique, not blank, at most
     /// [`FIELD_HISTORY`]; read from the whole-form find history.
     pub fn find_field_history(&self, label: &str) -> Vec<String> {
         let mut seen = HashSet::new();
         (self.finds.iter().rev())
-            .map(|l| FindForm::from_line(l).text(label).trim().to_owned())
-            .filter(|v| !v.is_empty() && seen.insert(v.clone()))
+            .map(|l| FindForm::from_line(l).text(label).to_owned())
+            .filter(|v| !v.trim().is_empty() && seen.insert(v.clone()))
             .take(FIELD_HISTORY)
             .collect()
     }
@@ -510,7 +510,7 @@ impl App {
             return;
         };
         let hist = self.find_field_history(label);
-        let at = hist.iter().position(|v| *v == l.text.trim());
+        let at = hist.iter().position(|v| *v == l.text);
         let next = match (at, older) {
             (None, true) => Some(0),
             (Some(i), true) => Some(i + 1),
@@ -985,12 +985,12 @@ mod tests {
     fn field_history_is_newest_first_unique_and_ctrl_arrows_step() {
         let dir = tempfile::tempdir().unwrap();
         let mut app = two_panels(dir.path(), dir.path());
-        for n in ["a*", "b*", "", "a*"] {
+        for n in ["a*", "b*", "", "  ", " a*", "a*"] {
             let mut f = FindForm::new();
             f.set_text(0, n);
             app.finds.push(f.to_line());
         }
-        assert_eq!(app.find_field_history(F_NAME), ["a*", "b*"]);
+        assert_eq!(app.find_field_history(F_NAME), ["a*", " a*", "b*"]);
         app.on_key(KeyEvent::new(KeyCode::Char('f'), KeyModifiers::CONTROL));
         app.find_field_pick(0, "");
         let name = |app: &App| match &app.mode {
@@ -999,9 +999,10 @@ mod tests {
         };
         for (code, want) in [
             (KeyCode::Down, "a*"),
+            (KeyCode::Down, " a*"),
             (KeyCode::Down, "b*"),
             (KeyCode::Down, "b*"),
-            (KeyCode::Up, "a*"),
+            (KeyCode::Up, " a*"),
         ] {
             with(&mut app, code, KeyModifiers::CONTROL);
             assert_eq!(name(&app), want);

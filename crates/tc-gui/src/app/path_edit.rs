@@ -28,13 +28,23 @@ impl App {
         match key.code {
             KeyCode::Esc => {}
             KeyCode::Enter => {
-                let text = l.text.trim();
-                if text.is_empty() {
+                if l.text.is_empty() {
                     return;
                 }
-                // relative: from the shown directory, on its side (local or remote)
                 let panel = &mut self.panels[self.active];
-                let path = panel.path().join(text);
+                let shown = panel.path().to_string_lossy();
+                // unchanged: the native path, a non-UTF-8 name survives its lossy text
+                let path = if l.text == shown {
+                    panel.path().to_owned()
+                } else if l.text.contains('\u{FFFD}') && shown.contains('\u{FFFD}') {
+                    self.mode = Mode::Message(
+                        "Path edit: names that are not UTF-8 cannot be typed.".into(),
+                    );
+                    return;
+                } else {
+                    // relative: from the shown directory, on its side (local or remote)
+                    panel.path().join(&l.text)
+                };
                 if let Err(e) = panel.cd(path) {
                     self.mode = Mode::error(e.to_string());
                 }
@@ -85,12 +95,24 @@ mod tests {
         assert!(matches!(app.mode, Mode::Message(_)));
         assert_eq!(app.panels[0].path(), tmp.path().join("sub"));
         app.mode = Mode::Normal;
+        // whitespace is part of a name; unchanged text goes to the shown path
+        std::fs::create_dir(tmp.path().join("sub").join(" sp")).unwrap();
+        for text in [" sp", ""] {
+            key(&mut app, KeyCode::Char('d'), KeyModifiers::ALT);
+            if let Mode::PathEdit(l) = &mut app.mode
+                && !text.is_empty()
+            {
+                l.text = text.into();
+            }
+            key(&mut app, KeyCode::Enter, KeyModifiers::NONE);
+            assert_eq!(app.panels[0].path(), tmp.path().join("sub").join(" sp"));
+        }
         key(
             &mut app,
             KeyCode::Char('C'),
             KeyModifiers::CONTROL | KeyModifiers::SHIFT,
         );
-        let want = tmp.path().join("sub").display().to_string();
+        let want = tmp.path().join("sub").join(" sp").display().to_string();
         assert_eq!(app.copied.as_deref(), Some(want.as_str()));
     }
 }

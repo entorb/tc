@@ -144,6 +144,7 @@ impl App {
             // a failed rescan keeps the old tree
             Err(_) if st.splice.is_some() => {
                 st.splice = None;
+                st.pending = None;
                 if let Mode::Ncdu(st) =
                     mem::replace(&mut self.mode, Mode::error("Dir Size scan failed.".into()))
                 {

@@ -71,6 +71,43 @@ fn asks_format(app: &App) -> bool {
     )
 }
 
+/// Another program touches `a.txt` in `dir`: a later mtime than the editor loaded.
+fn touch_later(dir: &std::path::Path, secs: u64) {
+    let t = std::time::SystemTime::now() + std::time::Duration::from_secs(secs);
+    let f = std::fs::File::options().write(true).open(dir.join("a.txt"));
+    f.unwrap().set_modified(t).unwrap();
+}
+
+fn asks_changed(app: &App, enc: bool, fmt: Option<bool>) -> bool {
+    matches!(&app.mode, Mode::AskSave { step: Step::Changed { ask_encoding, format }, .. }
+        if *ask_encoding == enc && *format == fmt)
+}
+
+/// A disk change during the save prompts asks once; overwriting goes on where it stopped,
+/// without asking the answered questions again.
+#[test]
+fn save_conflict_keeps_answers_and_asks_again_only_on_a_new_change() {
+    let (dir, mut app) = edit("hi  \n");
+    key(&mut app, KeyCode::Char('x'));
+    key(&mut app, KeyCode::F(2));
+    assert!(asks_format(&app));
+    touch_later(dir.path(), 5);
+    key(&mut app, KeyCode::Char('a')); // as-is, then the change shows
+    assert!(asks_changed(&app, false, Some(false)));
+    key(&mut app, KeyCode::Char('y'));
+    assert!(matches!(app.mode, Mode::Edit { error: None, .. }));
+    let text = std::fs::read_to_string(dir.path().join("a.txt")).unwrap();
+    assert_eq!(text, "xhi  \n");
+    // accepted, then changed again: asked again; y saves
+    key(&mut app, KeyCode::Char('x'));
+    touch_later(dir.path(), 10);
+    key(&mut app, KeyCode::F(2));
+    assert!(asks_changed(&app, true, None));
+    key(&mut app, KeyCode::Char('y'));
+    let text = std::fs::read_to_string(dir.path().join("a.txt")).unwrap();
+    assert_eq!(text.matches('x').count(), 2, "{text}");
+}
+
 #[test]
 fn save_previews_formatting_then_formatted_as_is_or_cancel() {
     for (choice, want) in [
@@ -213,7 +250,7 @@ fn editor_and_viewer_follow_changes_on_disk() {
     assert!(matches!(
         app.mode,
         Mode::AskSave {
-            step: Step::Changed,
+            step: Step::Changed { .. },
             ..
         }
     ));
@@ -300,7 +337,7 @@ fn editor_replace_each_and_reload_warning() {
     assert!(matches!(
         app.mode,
         Mode::AskSave {
-            step: Step::Changed,
+            step: Step::Changed { .. },
             ..
         }
     ));

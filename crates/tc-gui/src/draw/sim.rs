@@ -269,6 +269,27 @@ fn text_box_keys_once_and_click_moves_caret() {
 }
 
 #[test]
+/// Alt+D: the path title is a text field; typed text reaches the app and Enter goes there.
+fn path_edit_takes_typed_text() {
+    let tmp = tempfile::tempdir().unwrap();
+    std::fs::create_dir(tmp.path().join("sub")).unwrap();
+    let open = || Panel::open(tmp.path()).unwrap();
+    let mut app = App::new(open(), open());
+    let (ctx, mut look) = (egui::Context::default(), Look::default());
+    let mut run = |app: &mut App, ev: Vec<Event>| frame(&ctx, app, &mut look, ev);
+    run(&mut app, vec![press(Key::D, Modifiers::ALT)]);
+    assert!(matches!(app.mode, Mode::PathEdit(_)));
+    app.set_line(String::new(), 0);
+    run(&mut app, vec![]);
+    let typed = ["s", "u", "b"].map(|t| Event::Text(t.into())).to_vec();
+    run(&mut app, typed);
+    assert!(matches!(&app.mode, Mode::PathEdit(l) if l.text == "sub"));
+    run(&mut app, vec![press(Key::Enter, Modifiers::NONE)]);
+    assert!(matches!(app.mode, Mode::Normal));
+    assert_eq!(app.panels[0].path(), tmp.path().join("sub"));
+}
+
+#[test]
 /// Tab and a click never give egui focus to dialog widgets: the app alone gets Enter / Space.
 fn dialog_buttons_take_no_egui_focus() {
     let tmp = tempfile::tempdir().unwrap();

@@ -34,6 +34,8 @@ pub struct Ncdu {
     pub(in crate::app) view: Vec<usize>,
     /// What the scan counts (`/`).
     pub scan_filter: ncdu::Filter,
+    /// Filter of the running rescan; becomes `scan_filter` once it finishes, a cancel drops it.
+    pub(in crate::app) pending: Option<ncdu::Filter>,
     /// Scan filter popup while open.
     pub draft: Option<Draft>,
     /// Show file count (value, share, bar) instead of size.
@@ -350,7 +352,9 @@ impl Ncdu {
         self.job = Some(spawn_scan(
             self.path(),
             self.remote.clone(),
-            self.scan_filter.clone(),
+            self.pending
+                .clone()
+                .unwrap_or_else(|| self.scan_filter.clone()),
             self.progress.clone(),
         ));
         self.marked.clear();
@@ -385,12 +389,14 @@ impl Ncdu {
                     self.draft = Some(d);
                     return Err("Skip gitignored is not available on remote panels.");
                 }
-                self.scan_filter = ncdu::Filter {
+                self.pending = Some(ncdu::Filter {
                     include: form_text(&d.rows, F_INCLUDE).trim().to_owned(),
                     exclude: form_text(&d.rows, F_EXCLUDE).trim().to_owned(),
                     gitignore,
-                };
+                });
+                // the whole tree is scanned again: browse its root, no stale rows of a subdirectory
                 self.path.clear();
+                self.resort();
                 self.rescan();
                 return Ok(());
             }
@@ -404,6 +410,9 @@ impl Ncdu {
 
     /// A finished scan: the first one is the tree, a rescan replaces the browsed directory.
     pub(in crate::app) fn scanned(&mut self, node: Node) {
+        if let Some(f) = self.pending.take() {
+            self.scan_filter = f;
+        }
         let Some(path) = self.splice.take() else {
             self.root = node;
             self.rebuild();
@@ -498,6 +507,7 @@ impl App {
             sel: 0,
             view: Vec::new(),
             scan_filter: ncdu::Filter::default(),
+            pending: None,
             draft: None,
             by_files: false,
             splice: None,
@@ -533,6 +543,7 @@ impl App {
                 // a cancelled rescan keeps the old tree; the first scan closes the screen
                 if st.splice.take().is_some() {
                     st.job = None;
+                    st.pending = None;
                     self.mode = Mode::Ncdu(st);
                 }
                 return;
@@ -846,6 +857,36 @@ mod tests {
             app.tick();
         }
         assert_eq!(size(&app), 7);
+    }
+
+    #[test]
+    fn ncdu_filter_applies_with_its_scan_and_cancel_keeps_the_old() {
+        let tmp = tempfile::tempdir().unwrap();
+        std::fs::create_dir(tmp.path().join("d")).unwrap();
+        for n in ["x", "y", "z"] {
+            std::fs::write(tmp.path().join("d").join(n), "x").unwrap();
+        }
+        let mut app = ncdu_app(tmp.path());
+        key(&mut app, KeyCode::Enter); // into d
+        key(&mut app, KeyCode::End);
+        key(&mut app, KeyCode::Char('/'));
+        type_keys(&mut app, "x");
+        key(&mut app, KeyCode::Enter);
+        // back at the root with fresh rows; the title keeps the old filter until the scan ends
+        let Mode::Ncdu(st) = &app.mode else { panic!() };
+        assert!(st.path.is_empty() && st.sel == 0 && st.view.len() == 1);
+        assert!(!st.scan_filter.active() && st.pending.is_some());
+        key(&mut app, KeyCode::Esc);
+        let Mode::Ncdu(st) = &app.mode else { panic!() };
+        assert!(!st.scanning() && !st.scan_filter.active() && st.pending.is_none());
+        key(&mut app, KeyCode::Char('/'));
+        type_keys(&mut app, "x");
+        key(&mut app, KeyCode::Enter);
+        while matches!(&app.mode, Mode::Ncdu(st) if st.scanning()) {
+            app.tick();
+        }
+        let Mode::Ncdu(st) = &app.mode else { panic!() };
+        assert_eq!((st.scan_filter.include.as_str(), st.root.files), ("x", 1));
     }
 
     #[test]
