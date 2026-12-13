@@ -196,8 +196,12 @@ impl Gui {
                 None => {}
             }
         }
-        // the panels scroll natively; viewer, editor, processes, Dir Size and the rename preview
-        // scroll through the app through the app
+        self.scroll(wheel);
+    }
+
+    /// Wheel steps in the viewer, editor and other screens the app scrolls itself; the panels
+    /// scroll natively.
+    fn scroll(&mut self, wheel: f32) {
         if !matches!(
             self.app.mode,
             Mode::View { .. }

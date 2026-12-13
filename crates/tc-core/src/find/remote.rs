@@ -77,7 +77,8 @@ fn remote_conds(q: &Query) -> Vec<String> {
 /// `[`, `]` and `\` match literally.
 fn glob_escape(mask: &str) -> String {
     mask.chars().fold(String::new(), |mut out, c| {
-        if matches!(c, '[' | ']' | '\\') {
+        // `[`, `\` and `]` are the range `'['..=']'`
+        if matches!(c, '['..=']') {
             out.push('\\');
         }
         out.push(c);
