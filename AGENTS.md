@@ -89,6 +89,7 @@ Files and directories can be huge (multi-GB logs, 100k-entry dirs, slow mounts).
 ## Development
 
 - `cargo check` while editing; never `cargo build` to type-check.
+- Parallel agents in git worktrees: give each its own `CARGO_TARGET_DIR` (the shared `/tmp/tc` mixes their `tc-core` builds: bogus "wrong argument count" errors); each costs ~2-4 GB disk, delete it afterwards.
 - `cargo test -p <crate> <filter>` focused; full suite before finishing.
 - `cargo fmt`, `cargo shear --fix`.
 - `scripts/run_checks.sh` runs every `scripts/chk_*.sh`: pre-commit (`prek`, may auto-fix: re-run), fmt, clippy `-D warnings`, tests, shear, `cargo deny`, cspell (add real words to `cspell-words.txt`).

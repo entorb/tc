@@ -57,6 +57,7 @@ Adding features of
 - local or via SSH
 - table and cluster map
 - delete: file or its directory
+- scan filter: include / exclude name masks, skip gitignored (local only)
 
 ### Processes Manager (`top`) `CTRL+P`
 
@@ -78,7 +79,7 @@ Adding features of
 
 ![Find files](screenshots/find.png)
 
-- names or regex, content, size, date, `.gitignore`; options in tabs
+- name masks, exclude files and folders, skip gitignored, content, size, date
 - feed results as panel
 
 ### Sync Dirs `CTRL+E`
@@ -99,7 +100,7 @@ Adding features of
 - `.zip`, `.tar`, `.tar.gz`, `.tar.bz2`, `.tar.xz`, `.gz`, `.bz2`, `.xz` open as directories in panel
 - read-only in the panel; pack `ALT+F5` into any of these types (single-file types take one file), unpack `ALT+F6`, into a directory named after the archive `ALT+SHIFT+F6` (refuses when a top-level name exists in the target; links not extracted)
 
-### Remote (SSH, SFTP, FTP, FTPS, containers) `CTRL+N`
+### Remote (SSH, SFTP, FTP, FTPS, Docker containers) `CTRL+N`
 
 - Saved connections, added in a form with a type dropdown; passwords are asked on connect, never stored
 - Docker, Podman, Kubernetes: pick a running container; runs `docker|podman|kubectl exec`, needs `sh`, `find`, `stat` in the container (no distroless), current kubectl context only
@@ -125,7 +126,7 @@ Adding features of
 - Plain text in `$XDG_CONFIG_HOME/tc/` (`~/.config/tc/`, `%APPDATA%\tc\`)
 - `F9` → Tools → Delete config files removes them.
 - `F9` → Tools → Project on GitHub opens the repository in the browser.
-- Crash and error reports: panics (message, stack trace, OS, tc version) and error popups (text, code location; not usage hints), each with the last command keys (no typed text) and panel kinds (local, remote, archive, list), go to Sentry via the update check proxy; no host name, IP or home path; in error popups paths, file names, servers and quoted text are masked by pattern (a bare name can slip through); no off switch
+- Crash and error reports: panics (message, stack trace, OS, tc version) and error popups (text, code location; not usage hints), each with the last command keys (no typed text) and panel kinds (local, remote, archive, list), go to Sentry via the update check proxy; no host name, IP or home path; in error popups paths, file names, servers and quoted text are masked by pattern (a bare name can slip through); release builds only, no off switch
 
 ### Planned Features
 
