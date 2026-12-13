@@ -6,7 +6,7 @@ use super::dialogs::{FormAct, apply, field_grid, form_row};
 use super::{MUTED, TEXT};
 use eframe::egui::{self, Button, Color32, RichText, Sense, TextStyle, Ui, vec2};
 use tc_gui::KeyCode;
-use tc_gui::app::{App, Mode, RenameForm, Sync};
+use tc_gui::app::{App, FindForm, FormRow, Mode, RenameForm, Sync};
 use tc_gui::fmt;
 
 /// Title of a half of the window, its optional note on the right, and the rule under both:
@@ -70,17 +70,77 @@ pub(super) fn draw_find_form(ui: &mut Ui, app: &mut App) {
     let dir = app.panels[app.active].path().display();
     panel_head(ui, "Find files", Some(format!("in {dir}")));
     let tabs = tab_bar(ui, &fmt::FIND_TABS, form.tab, |t| form.tab_changed(t));
+    let mut pick = None;
     let body = egui::ScrollArea::vertical()
         .auto_shrink([false, false])
         .show(ui, |ui| {
-            let act = field_grid(ui, "find-fields", &form.rows, form.shown_rows(), form.focus);
+            let act = find_fields(ui, app, form, &mut pick);
             let info = [fmt::FIND_TAB_INFO[form.tab]];
             info_and_error(ui, &info, form.error.as_deref());
             act
         })
         .inner;
     let act = tabs.or(body);
+    if let Some((row, value)) = pick {
+        app.find_field_pick(row, &value);
+    }
     apply(app, act);
+}
+
+/// The shown tab's rows; a text field has a ⏷ button listing its earlier values.
+fn find_fields(
+    ui: &mut Ui,
+    app: &App,
+    form: &FindForm,
+    pick: &mut Option<(usize, String)>,
+) -> Option<FormAct> {
+    let mut act = None;
+    egui::Grid::new("find-fields")
+        .num_columns(3)
+        .spacing(egui::vec2(12.0, 6.0))
+        .show(ui, |ui| {
+            for i in form.shown_rows() {
+                let row = &form.rows[i];
+                if let Some(a) =
+                    form_row(ui, i, row, i == form.focus, fmt::rename_shown(row.label()))
+                {
+                    act = Some(a);
+                }
+                if let FormRow::Text(label, _) = row {
+                    field_history(ui, app, i, label, pick);
+                }
+                ui.end_row();
+            }
+        });
+    act
+}
+
+/// ⏷ menu of a find field's earlier values; the list is built only while it is open.
+fn field_history(
+    ui: &mut Ui,
+    app: &App,
+    row: usize,
+    label: &str,
+    pick: &mut Option<(usize, String)>,
+) {
+    ui.menu_button("⏷", |ui| {
+        let hist = app.find_field_history(label);
+        if hist.is_empty() {
+            ui.label(RichText::new("no earlier values").color(MUTED));
+        }
+        egui::ScrollArea::vertical()
+            .max_height(300.0)
+            .show(ui, |ui| {
+                for v in hist {
+                    if ui.button(&v).clicked() {
+                        *pick = Some((row, v));
+                        ui.close();
+                    }
+                }
+            });
+    })
+    .response
+    .on_hover_text("Earlier values (Ctrl+Up/Down)");
 }
 
 /// Sync Dirs options above the list: the checkboxes on one line, the focused one highlighted.

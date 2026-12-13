@@ -334,14 +334,20 @@ Left/Right      move in text
 Ctrl+Left/Right word left / right (Alt too: Mac Option)
 Ctrl+Bksp/Del   delete word left / right (Alt too)
 Alt+Up/Down     earlier / later searches (history)
+Ctrl+Up/Down    older / newer value of the focused field
+                (also its ⏷ button; last 100, newest first)
 
 == Name tab ==
 Name (masks): `*` any run, `?` one character, several
-masks separated by comma or space; empty = any name.
-Name is a regex: the field is a regular expression
-instead (local panels only). Case-sensitive: names match
+masks separated by comma or space; empty = any name,
+e.g. `run_*`. Case-sensitive: names (and Exclude) match
 exactly. Extensions: comma separated, with or without
-dot. Exclude files: masks of files to leave out.
+dot, e.g. `sh`. Exclude: names or masks of files and
+folders to leave out (folders are not entered), comma
+separated, e.g. `.git,node_modules,.venv`; with a `/`
+a folder path below the start directory. Skip
+gitignored: `.gitignore` rules apply, `.git` is not
+entered (local panels only).
 
 == Content tab ==
 Typing in Content turns on Search file contents.
@@ -352,9 +358,7 @@ containing (files without the text), List every match
 unless Content case-sensitive is on.
 
 == Folders tab ==
-Exclude dirs: names or paths with `/` below the start
-directory, comma separated. Skip hidden: dot names.
-Use .gitignore (local only). Follow symlinks. Max depth:
+Skip hidden: dot names. Follow symlinks. Max depth:
 1 = only this directory.
 
 == Size/Date tab ==
@@ -383,7 +387,9 @@ Ctrl+F5         sort by date
 Ctrl+F6         sort by size
 Ctrl+R          search again
 Ctrl+G          go to the file's directory (local only)
-Esc / q / F10   stop a running search, then close";
+Esc             stop a running search, then back to the
+                find form (branch view: close)
+q / F10         stop a running search, then close";
 pub const HELP_RENAME: &str = "\
 == Tabs ==
 F2 F3 F4 F5 F6 show tab 1 to 5 (Name, Replace,

@@ -628,12 +628,15 @@ pub const FIND_TABS: [&str; 4] = ["Name", "Content", "Folders", "Size/Date"];
 
 /// Find files: what each tab's fields take, shown under them.
 pub const FIND_TAB_INFO: [&str; 4] = [
-    "Masks: * any run, ? one character; several separated by comma or space; empty = any \
-     name. Extensions: comma separated, with or without dot. Exclude files: masks to leave out.",
+    "Name: masks, * any run, ? one character, several separated by comma; empty = any name; \
+     e.g. run_*\n\
+     Extensions: comma separated, with or without dot; e.g. sh, py\n\
+     Exclude: names or masks of files and folders to leave out (folders are not entered), a \
+     path with / below the start directory; e.g. .git,node_modules,.venv\n\
+     ⏷ / Ctrl+Up/Down: earlier values.",
     "Typing text turns content search on. Plain text: * matches any run within a line. \
      No capital letter = ignore case, unless case-sensitive is on.",
-    "Exclude dirs: names, or paths with / below the start directory, comma separated. \
-     Skip hidden: dot names. Max depth: 1 = only this directory.",
+    "Skip hidden: dot names. Max depth: 1 = only this directory.",
     "Sizes: a number with K, M, G or T (1024 steps), e.g. 10k, 2 MB. Dates: YYYY-MM-DD. \
      Not older than: 30m, 12h, 7d, 2w (a bare number = days).",
 ];

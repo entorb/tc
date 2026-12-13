@@ -1,7 +1,6 @@
-//! Recursive file search: name masks or regex, excluded files and directories, size, date and
+//! Recursive file search: name masks, excluded files and directories, size, date and
 //! extension filters, optional content regex. Local parallel walk, or one `find` on a server.
 
-use std::ffi::OsStr;
 use std::io::{BufRead, BufReader, Read};
 use std::path::Path;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
@@ -31,15 +30,12 @@ const PREVIEW: usize = 200;
 pub struct Query {
     /// Name masks (`*`, `?`, comma or space separated); empty = any.
     pub mask: String,
-    /// Name regex, used instead of `mask` (local search only).
-    pub name_re: Option<Regex>,
-    /// `mask` and `exclude_files` match case-sensitively.
+    /// `mask` and `exclude` masks match case-sensitively.
     pub mask_case: bool,
-    /// Files (not directories) whose name matches these masks are left out.
-    pub exclude_files: String,
     /// Content search in text files.
     pub content: Option<Content>,
-    /// Directories not entered at all: exact names, or paths relative to the root (with a `/`).
+    /// Left out: files and directories (not entered) whose name matches a mask (`*`, `?`, else
+    /// the exact name); an entry with a `/` is a directory path relative to the root.
     pub exclude: Vec<String>,
     pub min_size: Option<u64>,
     pub max_size: Option<u64>,
@@ -144,13 +140,8 @@ impl Query {
 
     /// Why this query cannot run on a server; `None` when it can.
     pub fn remote_unsupported(&self) -> Option<&'static str> {
-        if self.name_re.is_some() {
-            Some("Name regex is not available on remote panels.")
-        } else if self.gitignore {
-            Some(".gitignore is not available on remote panels.")
-        } else {
-            None
-        }
+        self.gitignore
+            .then_some(".gitignore is not available on remote panels.")
     }
 }
 
@@ -160,7 +151,6 @@ pub fn find(root: &Path, q: &Query, cancel: &AtomicBool, out: impl Fn(Hit) + Syn
     let m = Matcher {
         q,
         masks: Masks::with_case(&q.mask, q.mask_case),
-        skip: Masks::with_case(&q.exclude_files, q.mask_case),
         cancel,
         found: AtomicUsize::new(0),
         out,
@@ -193,34 +183,37 @@ fn walker(root: &Path, q: &Query) -> ignore::WalkParallel {
         .parents(gi)
         .follow_links(q.follow_links)
         .max_depth(q.max_depth);
-    let (root, exclude) = (root.to_owned(), q.exclude.clone());
-    b.filter_entry(move |d| !excluded(&root, &exclude, gi, d));
+    let (paths, names): (Vec<String>, Vec<String>) =
+        (q.exclude.iter().cloned()).partition(|x| x.contains(['/', '\\']));
+    let names = Masks::with_case(&names.join(","), q.mask_case);
+    let root = root.to_owned();
+    b.filter_entry(move |d| !excluded(&root, &paths, &names, gi, d));
     b.build_parallel()
 }
 
-/// Directory left out: an excluded name or relative path, or `.git` with gitignore on.
-fn excluded(root: &Path, exclude: &[String], gitignore: bool, d: &DirEntry) -> bool {
-    if d.depth() == 0 || !d.file_type().is_some_and(|t| t.is_dir()) {
+/// Entry left out: its name matches an exclude mask, a directory is an excluded relative path,
+/// or `.git` with gitignore on.
+fn excluded(root: &Path, paths: &[String], names: &Masks, gitignore: bool, d: &DirEntry) -> bool {
+    if d.depth() == 0 {
         return false;
     }
     let name = d.file_name();
-    (gitignore && name == ".git")
-        || exclude.iter().any(|x| {
-            if x.contains(['/', '\\']) {
+    if !names.is_empty() && names.matches(&name.to_string_lossy()) {
+        return true;
+    }
+    d.file_type().is_some_and(|t| t.is_dir())
+        && ((gitignore && name == ".git")
+            || paths.iter().any(|x| {
                 // Path equality compares components, so `a/b` also matches `a\b` on Windows
                 let rel = Path::new(x.trim_matches(['/', '\\']));
                 d.path().strip_prefix(root).is_ok_and(|r| r == rel)
-            } else {
-                name == OsStr::new(x)
-            }
-        })
+            }))
 }
 
 /// Shared state of the walker threads.
 struct Matcher<'a, F> {
     q: &'a Query,
     masks: Masks,
-    skip: Masks,
     cancel: &'a AtomicBool,
     found: AtomicUsize,
     out: F,
@@ -240,19 +233,11 @@ impl<F: Fn(Hit)> Matcher<'_, F> {
         true
     }
 
-    fn name_ok(&self, name: &str, is_dir: bool) -> bool {
-        let hit = match &self.q.name_re {
-            Some(re) => re.is_match(name),
-            None => self.masks.matches(name),
-        };
-        hit && self.q.ext_ok(name) && (is_dir || self.skip.is_empty() || !self.skip.matches(name))
-    }
-
     fn visit(&self, d: &DirEntry) {
         let path = d.path();
         let name = d.file_name().to_string_lossy();
         let is_dir = d.file_type().is_some_and(|t| t.is_dir());
-        if (is_dir && self.q.file_only()) || !self.name_ok(&name, is_dir) {
+        if (is_dir && self.q.file_only()) || !self.masks.matches(&name) || !self.q.ext_ok(&name) {
             return;
         }
         // Err: vanished since listed; metadata comes with the listing on Windows
@@ -336,7 +321,6 @@ mod tests {
         parse_size,
     };
     use jiff::SignedDuration;
-    use regex::Regex;
     use std::fs;
     use std::fs::File;
     use std::path::PathBuf;
@@ -474,7 +458,7 @@ mod tests {
     }
 
     #[test]
-    fn name_regex_case_exclusions_hidden_depth() {
+    fn name_case_exclusions_hidden_depth() {
         let tmp = tempfile::tempdir().unwrap();
         let t = tmp.path();
         for d in ["src/gen", "src/lib", ".cache", "a/b/c"] {
@@ -500,15 +484,16 @@ mod tests {
         };
         assert_eq!(q(|_| {}).len(), 5);
         assert_eq!(
-            q(|q| q.name_re = Some(Regex::new("^de").unwrap())),
-            [t.join("a/b/c/deep.rs")]
-        );
-        assert_eq!(
             q(|q| (q.mask, q.mask_case) = ("main*".into(), true)),
             Vec::<PathBuf>::new()
         );
         assert_eq!(q(|q| q.mask = "main*".into()), [t.join("Main.rs")]);
-        assert_eq!(q(|q| q.exclude_files = "x.*, Y.RS".into()).len(), 3);
+        assert_eq!(
+            q(|q| q.exclude = vec!["x.*".into(), "Y.RS".into()]).len(),
+            3
+        );
+        // a mask also prunes directories: `s*` drops src/ and everything below
+        assert_eq!(q(|q| q.exclude = vec!["s*".into()]).len(), 3);
         assert_eq!(q(|q| q.exclude = vec!["src/gen".into()]).len(), 4);
         assert_eq!(q(|q| q.exclude = vec!["gen".into(), "lib".into()]).len(), 3);
         assert!(!q(|q| q.skip_hidden = true).contains(&t.join(".cache/z.rs")));
@@ -527,7 +512,7 @@ mod tests {
         }
         let q = Query {
             gitignore: true,
-            exclude_files: ".gitignore".into(),
+            exclude: vec![".gitignore".into()],
             ..Query::default()
         };
         assert_eq!(run(t, &q), [t.join("keep.txt")]);

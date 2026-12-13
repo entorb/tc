@@ -15,19 +15,17 @@ use std::sync::mpsc::{self, Receiver, TryRecvError};
 use std::sync::{Arc, Mutex};
 use std::thread;
 use tc_core::cmdline::LineEdit;
+use tc_core::find;
 use tc_core::find::Hit;
 use tc_core::panel::Entry;
 use tc_core::vfs;
-use tc_core::{find, search};
 
 // Find form row labels; also the keys of the find history lines.
 pub(in crate::app) const F_NAME: &str = "Name (masks)";
 
-pub(in crate::app) const F_NAME_RE: &str = "Name is a regex";
-
 pub(in crate::app) const F_NAME_CASE: &str = "Name case-sensitive";
 
-pub(in crate::app) const F_SKIP_FILES: &str = "Exclude files";
+pub(in crate::app) const F_EXCLUDE: &str = "Exclude";
 
 pub(in crate::app) const F_CONTENT_ON: &str = "Search file contents";
 
@@ -43,11 +41,9 @@ pub(in crate::app) const F_NOT: &str = "Not containing";
 
 pub(in crate::app) const F_EVERY: &str = "List every match";
 
-pub(in crate::app) const F_SKIP_DIRS: &str = "Exclude dirs";
-
 pub(in crate::app) const F_HIDDEN: &str = "Skip hidden";
 
-pub(in crate::app) const F_GITIGNORE: &str = "Use .gitignore";
+pub(in crate::app) const F_GITIGNORE: &str = "Skip gitignored";
 
 pub(in crate::app) const F_FOLLOW: &str = "Follow symlinks";
 
@@ -66,7 +62,10 @@ pub(in crate::app) const F_AGE: &str = "Not older than";
 pub(in crate::app) const F_EXTS: &str = "Extensions";
 
 /// Rows per tab (titles in `fmt::FIND_TABS`), in row order.
-pub(in crate::app) const FIND_TAB_ROWS: [usize; 4] = [5, 7, 5, 5];
+pub(in crate::app) const FIND_TAB_ROWS: [usize; 4] = [5, 7, 3, 5];
+
+/// Earlier values offered per text field (Ctrl+Up/Down, the field's ⏷ button).
+const FIELD_HISTORY: usize = 100;
 
 const _: () = assert!(FIND_TAB_ROWS.len() == crate::fmt::FIND_TABS.len());
 
@@ -76,10 +75,10 @@ pub(in crate::app) fn find_rows() -> Vec<FormRow> {
     let check = |label| FormRow::Check(label, false);
     vec![
         text(F_NAME),
-        check(F_NAME_RE),
         check(F_NAME_CASE),
         text(F_EXTS),
-        text(F_SKIP_FILES),
+        text(F_EXCLUDE),
+        check(F_GITIGNORE),
         text(F_CONTENT),
         check(F_CONTENT_ON),
         check(F_REGEX),
@@ -87,9 +86,7 @@ pub(in crate::app) fn find_rows() -> Vec<FormRow> {
         check(F_WORD),
         check(F_NOT),
         check(F_EVERY),
-        text(F_SKIP_DIRS),
         check(F_HIDDEN),
-        check(F_GITIGNORE),
         check(F_FOLLOW),
         text(F_DEPTH),
         text(F_MIN),
@@ -203,11 +200,6 @@ impl FindForm {
     pub(in crate::app) fn query(&self, exact: bool, remote: bool) -> Result<find::Query, String> {
         let name = self.text(F_NAME).trim();
         let name_case = exact || self.checked(F_NAME_CASE);
-        let name_re = if self.checked(F_NAME_RE) {
-            Some(search::compile_case(name, name_case).map_err(|e| format!("Name: {e}"))?)
-        } else {
-            None
-        };
         let size = |label: &str| match self.text(label).trim() {
             "" => Ok(None),
             t => find::parse_size(t).map(Some),
@@ -230,12 +222,10 @@ impl FindForm {
             ),
         };
         let q = find::Query {
-            mask: if name_re.is_some() { "" } else { name }.into(),
-            name_re,
+            mask: name.into(),
             mask_case: name_case,
-            exclude_files: self.text(F_SKIP_FILES).trim().into(),
             content: self.content(exact)?,
-            exclude: find::parse_list(self.text(F_SKIP_DIRS)),
+            exclude: find::parse_list(self.text(F_EXCLUDE)),
             min_size: size(F_MIN)?,
             max_size: size(F_MAX)?,
             after: date(F_AFTER, false)?.max(age),
@@ -250,6 +240,14 @@ impl FindForm {
             Some(e) if remote => Err(e.into()),
             _ => Ok(q),
         }
+    }
+
+    /// Text field `row` set to `value` (a pick from its history).
+    pub(in crate::app) fn set_text(&mut self, row: usize, value: &str) {
+        if let Some(FormRow::Text(_, l)) = self.rows.get_mut(row) {
+            *l = LineEdit::from(value.to_owned());
+        }
+        self.tick_content();
     }
 
     /// Content search of the form; `None` while its checkbox is off.
@@ -487,6 +485,43 @@ impl App {
 
     /// Find files form: Enter / F10 searches, F2-F5 show a tab, Tab/Up/Down move, Space
     /// toggles, Esc / F9 cancel.
+    /// Earlier values of find text field `label`: newest first, unique, non-empty, at most
+    /// [`FIELD_HISTORY`]; read from the whole-form find history.
+    pub fn find_field_history(&self, label: &str) -> Vec<String> {
+        let mut seen = HashSet::new();
+        (self.finds.iter().rev())
+            .map(|l| FindForm::from_line(l).text(label).trim().to_owned())
+            .filter(|v| !v.is_empty() && seen.insert(v.clone()))
+            .take(FIELD_HISTORY)
+            .collect()
+    }
+
+    /// A value picked from text field `row`'s history list (mouse).
+    pub fn find_field_pick(&mut self, row: usize, value: &str) {
+        if let Mode::FindForm(f) = &mut self.mode {
+            f.focus = row;
+            f.set_text(row, value);
+        }
+    }
+
+    /// Ctrl+Down: the focused text field gets its next older value, Ctrl+Up the newer one.
+    fn find_field_step(&self, form: &mut FindForm, older: bool) {
+        let FormRow::Text(label, l) = &form.rows[form.focus] else {
+            return;
+        };
+        let hist = self.find_field_history(label);
+        let at = hist.iter().position(|v| *v == l.text.trim());
+        let next = match (at, older) {
+            (None, true) => Some(0),
+            (Some(i), true) => Some(i + 1),
+            (Some(i), false) => i.checked_sub(1),
+            (None, false) => None,
+        };
+        if let Some(v) = next.and_then(|i| hist.get(i)) {
+            form.set_text(form.focus, v);
+        }
+    }
+
     pub(in crate::app) fn find_form_key(&mut self, key: KeyEvent, mut form: FindForm) {
         let remote = self.panels[self.active].remote().is_some();
         form.error = None;
@@ -518,6 +553,9 @@ impl App {
                     ..self.find_hist(i)
                 };
             }
+            KeyCode::Up | KeyCode::Down if key.modifiers.contains(KeyModifiers::CONTROL) => {
+                self.find_field_step(&mut form, key.code == KeyCode::Down);
+            }
             KeyCode::Tab | KeyCode::BackTab => {
                 form.focus = step_key(key.code, form.focus, form.rows.len());
                 form.follow_focus();
@@ -541,6 +579,7 @@ impl App {
             KeyCode::Esc | KeyCode::F(10) | KeyCode::Char('q') if f.running => {
                 f.cancel.store(true, Ordering::Relaxed)
             }
+            KeyCode::Esc if !f.branch => return self.find_open(),
             KeyCode::Esc | KeyCode::F(10) | KeyCode::Char('q') => return,
             KeyCode::Char('r') if ctrl => {
                 f.cancel.store(true, Ordering::Relaxed);
@@ -623,7 +662,7 @@ impl App {
 #[cfg(test)]
 mod tests {
     use crate::app::tools::find::{
-        F_CONTENT, F_CONTENT_ON, F_EVERY, F_MIN, F_NAME, F_SKIP_DIRS, Found, FoundSort,
+        F_CONTENT, F_CONTENT_ON, F_EVERY, F_HIDDEN, F_MIN, F_NAME, FindForm, Found, FoundSort,
     };
 
     use crate::app::{App, Filter, Mode};
@@ -677,7 +716,7 @@ mod tests {
         while matches!(&app.mode, Mode::Found(f) if f.running) {
             app.tick();
         }
-        key(&mut app, KeyCode::Esc); // close
+        key(&mut app, KeyCode::F(10)); // close
         app.on_key(KeyEvent::new(KeyCode::Char('f'), KeyModifiers::CONTROL));
         type_keys(&mut app, "*");
         form_focus(&mut app, F_MIN);
@@ -724,12 +763,13 @@ mod tests {
         key(&mut app, KeyCode::Esc); // back to the directory
         settle(&mut app);
         assert!(!app.panels[0].is_virtual());
-        // Esc cancels a running search, a second Esc closes
-        find_in_form(&mut app, "", None);
+        // Esc on the finished results goes back to the form
+        find_in_form(&mut app, "*.x", None);
+        wait_found(&mut app);
         key(&mut app, KeyCode::Esc);
-        while matches!(&app.mode, Mode::Found(f) if f.running) {
-            app.tick();
-        }
+        // the form as typed: the earlier name, "*.x" went into the still focused Content
+        assert!(matches!(&app.mode, Mode::FindForm(f)
+            if f.text(F_NAME) == "*.txt" && f.text(F_CONTENT).ends_with("*.x")));
         key(&mut app, KeyCode::Esc);
         assert!(matches!(app.mode, Mode::Normal));
     }
@@ -942,6 +982,33 @@ mod tests {
     }
 
     #[test]
+    fn field_history_is_newest_first_unique_and_ctrl_arrows_step() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut app = two_panels(dir.path(), dir.path());
+        for n in ["a*", "b*", "", "a*"] {
+            let mut f = FindForm::new();
+            f.set_text(0, n);
+            app.finds.push(f.to_line());
+        }
+        assert_eq!(app.find_field_history(F_NAME), ["a*", "b*"]);
+        app.on_key(KeyEvent::new(KeyCode::Char('f'), KeyModifiers::CONTROL));
+        app.find_field_pick(0, "");
+        let name = |app: &App| match &app.mode {
+            Mode::FindForm(f) => f.text(F_NAME).to_owned(),
+            _ => panic!("no form"),
+        };
+        for (code, want) in [
+            (KeyCode::Down, "a*"),
+            (KeyCode::Down, "b*"),
+            (KeyCode::Down, "b*"),
+            (KeyCode::Up, "a*"),
+        ] {
+            with(&mut app, code, KeyModifiers::CONTROL);
+            assert_eq!(name(&app), want);
+        }
+    }
+
+    #[test]
     fn find_form_tabs_follow_keys_and_focus() {
         let dir = tempfile::tempdir().unwrap();
         let mut app = two_panels(dir.path(), dir.path());
@@ -958,7 +1025,7 @@ mod tests {
         for _ in 0..7 {
             key(&mut app, KeyCode::Tab);
         }
-        assert_eq!(form(&app), (2, F_SKIP_DIRS, false));
+        assert_eq!(form(&app), (2, F_HIDDEN, false));
         with(&mut app, KeyCode::Char('1'), KeyModifiers::ALT);
         type_keys(&mut app, "*.rs");
         assert_eq!(form(&app), (0, F_NAME, true));

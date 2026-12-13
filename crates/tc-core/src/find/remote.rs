@@ -20,13 +20,16 @@ pub fn remote_command(root: &str, q: &Query) -> String {
     }
     if !q.exclude.is_empty() {
         let base = root.trim_end_matches('/');
+        let name = if q.mask_case { "-name" } else { "-iname" };
         let tests: Vec<String> = (q.exclude.iter())
             .map(|x| match x.trim_matches('/') {
-                rel if x.contains('/') => format!("-path {}", sh_quote(&format!("{base}/{rel}"))),
-                name => format!("-name {}", sh_quote(name)),
+                rel if x.contains('/') => {
+                    format!("-type d -path {}", sh_quote(&format!("{base}/{rel}")))
+                }
+                mask => format!("{name} {}", sh_quote(mask)),
             })
             .collect();
-        c += &format!(" \\( -type d \\( {} \\) -prune \\) -o", tests.join(" -o "));
+        c += &format!(" \\( \\( {} \\) -prune \\) -o", tests.join(" -o "));
     }
     let conds: String = remote_conds(q).iter().map(|c| format!("{c} ")).collect();
     c += &format!(" \\( {conds}-printf '%y %s %T@ %P\\0' \\)");
@@ -44,9 +47,6 @@ fn remote_conds(q: &Query) -> Vec<String> {
         (!tests.is_empty()).then(|| format!("\\( {} \\)", tests.join(" -o ")))
     };
     let mut conds: Vec<String> = any(&q.mask).into_iter().collect();
-    if let Some(skip) = any(&q.exclude_files) {
-        conds.push(format!("\\( -type d -o ! {skip} \\)"));
-    }
     let exts: Vec<String> = q.exts.iter().map(|e| format!("*.{e}")).collect();
     if let Some(t) = any(&exts.join(",")) {
         conds.push(t.replace("-name ", "-iname "));
@@ -189,8 +189,8 @@ mod tests {
             ..Query::default()
         };
         let c = remote_command("/home/o'neil", &q);
-        assert!(c.starts_with("find '/home/o'\\''neil' -mindepth 1 \\( -type d"));
-        assert!(c.contains("-name 'node_modules' -o -name '.venv'"));
+        assert!(c.starts_with("find '/home/o'\\''neil' -mindepth 1 \\( \\( -iname"));
+        assert!(c.contains("-iname 'node_modules' -o -iname '.venv' \\) -prune"));
         assert!(c.contains("-iname '*.rs' -o -iname '*.toml'"));
         assert!(c.contains("-size +0c") && c.contains("-size -11c"));
         assert!(c.ends_with("-printf '%y %s %T@ %P\\0' \\)"));
@@ -296,8 +296,7 @@ mod tests {
         let q = Query {
             mask: "*.RS".into(),
             mask_case: true,
-            exclude_files: "*.bak".into(),
-            exclude: vec!["src/gen".into()],
+            exclude: vec!["src/gen".into(), "*.bak".into()],
             max_depth: Some(3),
             skip_hidden: true,
             follow_links: true,
@@ -308,8 +307,10 @@ mod tests {
         assert!(
             cmd.starts_with("find -L '/srv/' -mindepth 1 -maxdepth 3 \\( -name '.*' -prune \\) -o")
         );
-        assert!(cmd.contains("-path '/srv/src/gen'") && cmd.contains("-name '*.RS'"));
-        assert!(cmd.contains("\\( -type d -o ! \\( -name '*.bak' \\) \\)"));
+        assert!(cmd.contains("-name '*.RS'"));
+        assert!(
+            cmd.contains("\\( \\( -type d -path '/srv/src/gen' -o -name '*.bak' \\) -prune \\) -o")
+        );
         assert!(cmd.contains(r"-type f -exec grep -qIiwF -e 'it'\''s' {} \;"));
         c.text = "data_*.dat".into();
         assert!(remote_grep(&c).contains(r"-qIiwE -e 'data_.*\.dat'"));
