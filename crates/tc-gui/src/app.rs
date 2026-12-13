@@ -545,7 +545,7 @@ impl App {
             } => self.ask_viewer_key(path, text, can_load, key.code),
             Mode::AskExit(editor) => match key.code {
                 KeyCode::Char('y' | 'Y') | KeyCode::Enter => {
-                    self.next_save_prompt(editor, true, false, Step::Encoding)
+                    self.next_save_prompt(editor, true, false, true)
                 }
                 KeyCode::Char('n' | 'N') => self.leave_editor(),
                 KeyCode::Esc => {
@@ -560,28 +560,30 @@ impl App {
                 editor,
                 to_utf8,
                 exit,
+                step: step @ Step::Format { .. },
+            } => self.ask_format_key(editor, to_utf8, exit, step, key.code),
+            Mode::AskSave {
+                editor,
+                to_utf8,
+                exit,
                 step,
             } => match key.code {
                 KeyCode::Char('r' | 'R') if step == Step::Changed => self.reload_editor(editor),
                 // Enter answers yes, except over another program's changes
-                KeyCode::Enter if step != Step::Changed => match step {
-                    Step::Encoding => self.next_save_prompt(editor, exit, true, Step::Eol),
-                    _ => self.spawn_save(editor, to_utf8, true, exit),
-                },
+                KeyCode::Enter if step == Step::Encoding => {
+                    self.next_save_prompt(editor, exit, true, false)
+                }
                 KeyCode::Char(c @ ('y' | 'Y' | 'n' | 'N')) => {
                     let yes = c.eq_ignore_ascii_case(&'y');
                     match step {
-                        Step::Changed if yes => {
-                            self.save_prompts(editor, exit, to_utf8, Step::Encoding)
-                        }
+                        Step::Changed if yes => self.save_prompts(editor, exit, to_utf8, true),
                         Step::Changed => {
                             self.mode = Mode::Edit {
                                 editor,
                                 error: None,
                             }
                         }
-                        Step::Encoding => self.next_save_prompt(editor, exit, yes, Step::Eol),
-                        Step::Eol => self.spawn_save(editor, to_utf8, yes, exit),
+                        _ => self.next_save_prompt(editor, exit, yes, false),
                     }
                 }
                 KeyCode::Esc => {

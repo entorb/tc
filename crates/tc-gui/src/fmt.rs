@@ -357,7 +357,14 @@ pub fn dialog(app: &App) -> Option<Dialog<'_>> {
                     );
                 }
                 Step::Encoding => format!("File is {}. Convert to UTF-8?", editor.encoding_name()),
-                Step::Eol => "Convert line endings to LF?".to_owned(),
+                Step::Format { preview, .. } => {
+                    return text(
+                        "Save: formatting changes",
+                        format!(
+                            "{preview}\n\n[f/Enter] Save formatted   [a] Save as-is   [Esc] Cancel"
+                        ),
+                    );
+                }
             };
             text(
                 "Save",

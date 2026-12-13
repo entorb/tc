@@ -13,6 +13,7 @@ use ropey::Rope;
 use crate::{Error, Result, io_err, syntax};
 
 mod io;
+mod preview;
 mod size;
 
 pub use size::{SizeCheck, check_size, human};

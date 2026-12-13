@@ -77,12 +77,12 @@ impl Editor {
         })
     }
 
-    /// Trimmed trailing blanks, a final line break added, atomic replace of the (symlink-resolved) target.
-    /// On error the original is intact and the buffer stays dirty.
+    /// Atomic replace of the (symlink-resolved) target; `format`: trailing blanks trimmed, a final
+    /// line break added, LF line ends. On error the original is intact and the buffer stays dirty.
     pub fn save(
         &mut self,
         to_utf8: bool,
-        to_lf: bool,
+        format: bool,
         progress: &AtomicU64,
         cancel: &AtomicBool,
     ) -> Result<()> {
@@ -98,7 +98,7 @@ impl Editor {
 
         let encoding = if to_utf8 { UTF_8 } else { self.encoding };
         let bom = self.bom && (!to_utf8 || self.encoding == UTF_8);
-        let eol = if to_lf || self.eol == Eol::Lf {
+        let eol = if format || self.eol == Eol::Lf {
             "\n"
         } else {
             "\r\n"
@@ -120,15 +120,17 @@ impl Editor {
             line.clear();
             line.extend(l.chunks());
             let has_nl = line.ends_with('\n');
-            line.truncate(
-                line.trim_end_matches('\n')
-                    .trim_end_matches([' ', '\t'])
-                    .len(),
-            );
+            let body = line.trim_end_matches('\n');
+            let keep = if format {
+                body.trim_end_matches([' ', '\t']).len()
+            } else {
+                body.len()
+            };
+            line.truncate(keep);
             if has_nl {
                 line.push_str(eol);
             }
-            open_line = !has_nl && (open_line || !line.is_empty());
+            open_line = format && !has_nl && (open_line || !line.is_empty());
             sink.put(&line, &err)?;
             progress.store(i as u64, Ordering::Relaxed);
             if cancel.load(Ordering::Relaxed) {
@@ -145,7 +147,7 @@ impl Editor {
 
         self.encoding = encoding;
         self.bom = bom;
-        if to_lf {
+        if format {
             self.eol = Eol::Lf;
         }
         self.dirty = false;
@@ -278,17 +280,17 @@ mod tests {
         Editor::open(p, &AtomicU64::new(0), &AtomicBool::new(false))
     }
 
-    fn save(e: &mut Editor, to_utf8: bool, to_lf: bool) -> Result<()> {
-        e.save(to_utf8, to_lf, &AtomicU64::new(0), &AtomicBool::new(false))
+    fn save(e: &mut Editor, to_utf8: bool, format: bool) -> Result<()> {
+        e.save(to_utf8, format, &AtomicU64::new(0), &AtomicBool::new(false))
     }
 
     /// Open, save unchanged, return resulting bytes.
-    fn roundtrip(bytes: &[u8], to_utf8: bool, to_lf: bool) -> Vec<u8> {
+    fn roundtrip(bytes: &[u8], to_utf8: bool, format: bool) -> Vec<u8> {
         let dir = tempfile::tempdir().unwrap();
         let p = dir.path().join("f");
         fs::write(&p, bytes).unwrap();
         let mut e = open(&p).unwrap();
-        save(&mut e, to_utf8, to_lf).unwrap();
+        save(&mut e, to_utf8, format).unwrap();
         fs::read(&p).unwrap()
     }
 
@@ -306,11 +308,13 @@ mod tests {
     }
 
     #[test]
-    fn trims_and_adds_final_newline() {
-        assert_eq!(roundtrip(b"a  \n\tb \t\nc  ", false, false), b"a\n\tb\nc\n");
-        assert_eq!(roundtrip(b"a\r\nb", false, false), b"a\r\nb\r\n");
-        assert_eq!(roundtrip(b"a\n  ", false, false), b"a\n"); // blank last line: trimmed away
-        assert_eq!(roundtrip(b"", false, false), b"");
+    fn format_trims_and_adds_final_newline() {
+        assert_eq!(roundtrip(b"a  \n\tb \t\nc  ", false, true), b"a\n\tb\nc\n");
+        assert_eq!(roundtrip(b"a\r\nb", false, true), b"a\nb\n");
+        assert_eq!(roundtrip(b"a\n  ", false, true), b"a\n"); // blank last line: trimmed away
+        assert_eq!(roundtrip(b"", false, true), b"");
+        // as-is: nothing trimmed or added
+        assert_eq!(roundtrip(b"a  \r\nb ", false, false), b"a  \r\nb ");
     }
 
     #[test]
@@ -384,7 +388,7 @@ mod tests {
         fs::write(&t, b"a \n").unwrap();
         std::os::unix::fs::symlink(&t, &l).unwrap();
         let mut e = open(&l).unwrap();
-        save(&mut e, false, false).unwrap();
+        save(&mut e, false, true).unwrap();
         assert_eq!(fs::read(&t).unwrap(), b"a\n");
         assert!(fs::symlink_metadata(&l).unwrap().is_symlink());
     }

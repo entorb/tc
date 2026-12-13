@@ -49,37 +49,98 @@ fn spawn_editor_keeps_non_utf8_executable_path() {
     assert!(child.wait().unwrap().success());
 }
 
-#[test]
-fn edit_save_exit() {
+/// `a.txt` with `text` open in the editor.
+fn edit(text: &str) -> (tempfile::TempDir, App) {
     let dir = tempfile::tempdir().unwrap();
-    std::fs::write(dir.path().join("a.txt"), "hi  \r\n").unwrap();
-    let p = Panel::open(dir.path()).unwrap();
-    let mut app = App::new(p, Panel::open(dir.path()).unwrap());
+    std::fs::write(dir.path().join("a.txt"), text).unwrap();
+    let mut app = two_panels(dir.path(), dir.path());
     key(&mut app, KeyCode::Down); // skip ".."
     key(&mut app, KeyCode::F(4));
     wait(&mut app);
     assert!(matches!(app.mode, Mode::Edit { .. }));
+    (dir, app)
+}
+
+fn asks_format(app: &App) -> bool {
+    matches!(
+        app.mode,
+        Mode::AskSave {
+            step: Step::Format { .. },
+            ..
+        }
+    )
+}
+
+#[test]
+fn save_previews_formatting_then_formatted_as_is_or_cancel() {
+    for (choice, want) in [
+        (KeyCode::Char('f'), "xhi\n"),
+        (KeyCode::Char('a'), "xhi  \r\n"),
+        (KeyCode::Esc, "hi  \r\n"),
+    ] {
+        let (dir, mut app) = edit("hi  \r\n");
+        key(&mut app, KeyCode::Char('x'));
+        key(&mut app, KeyCode::F(2));
+        assert!(asks_format(&app));
+        let Mode::AskSave {
+            step: Step::Format { preview, .. },
+            ..
+        } = &app.mode
+        else {
+            unreachable!()
+        };
+        assert_eq!(
+            preview,
+            "Line endings CRLF -> LF\n\n    1 - xhi··\n    1 + xhi"
+        );
+        key(&mut app, choice);
+        // small local file: saved inline, no worker frame that would show the panels
+        assert!(matches!(app.mode, Mode::Edit { error: None, .. }));
+        let text = std::fs::read_to_string(dir.path().join("a.txt")).unwrap();
+        assert_eq!(text, want);
+        // as-is and cancel drop the formatting from the buffer too
+        let editor = app.mode.editor_mut().unwrap();
+        editor.select_all();
+        let buf = if choice == KeyCode::Char('f') {
+            "xhi\n"
+        } else {
+            "xhi  \n"
+        };
+        assert_eq!(editor.copy().as_deref(), Some(buf));
+    }
+}
+
+#[test]
+fn save_without_formatting_changes_asks_nothing() {
+    let (dir, mut app) = edit("hi\n");
     key(&mut app, KeyCode::Char('x'));
     key(&mut app, KeyCode::F(2));
-    key(&mut app, KeyCode::Char('n')); // keep CRLF
-    // small local file: saved inline, no worker frame that would show the panels
     assert!(matches!(app.mode, Mode::Edit { error: None, .. }));
+    let text = std::fs::read_to_string(dir.path().join("a.txt")).unwrap();
+    assert_eq!(text, "xhi\n");
+}
+
+#[test]
+fn exit_saves_through_the_format_preview() {
+    let (dir, mut app) = edit("hi  \r\n");
     key(&mut app, KeyCode::Char('x'));
     key(&mut app, KeyCode::Esc);
     assert!(matches!(app.mode, Mode::AskExit(_)));
     key(&mut app, KeyCode::Enter); // Enter = yes
-    assert!(matches!(
-        app.mode,
-        Mode::AskSave {
-            step: Step::Eol,
-            ..
-        }
-    ));
-    key(&mut app, KeyCode::Enter); // to LF
+    assert!(asks_format(&app));
+    key(&mut app, KeyCode::Esc); // back to editing, nothing written
+    assert!(matches!(app.mode, Mode::Edit { .. }));
+    assert_eq!(
+        std::fs::read_to_string(dir.path().join("a.txt")).unwrap(),
+        "hi  \r\n"
+    );
+    key(&mut app, KeyCode::Esc);
+    key(&mut app, KeyCode::Enter);
+    key(&mut app, KeyCode::Enter); // formatted
     wait(&mut app);
     assert!(matches!(app.mode, Mode::Normal));
     let text = std::fs::read_to_string(dir.path().join("a.txt")).unwrap();
-    assert_eq!(text, "xxhi\n");
+    assert_eq!(text, "xhi\n");
 }
 
 #[test]
@@ -263,6 +324,7 @@ fn editor_save_trims_any_file() {
     key(&mut app, KeyCode::F(4));
     wait(&mut app);
     key(&mut app, KeyCode::F(2));
+    key(&mut app, KeyCode::Char('f')); // save formatted
     wait(&mut app);
     app.tick();
     assert_eq!(rows(&mut app), ["x", "y", "z", ""]);

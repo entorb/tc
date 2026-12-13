@@ -1091,6 +1091,7 @@ mod tests {
         key(&mut app, KeyCode::Char('x'));
         key(&mut app, KeyCode::Esc);
         key(&mut app, KeyCode::Char('y'));
+        key(&mut app, KeyCode::Char('f')); // formatted: final line break
         wait(&mut app);
         app.tick();
         assert_eq!(mem.get("/d/f").unwrap(), b"xxyz\n");

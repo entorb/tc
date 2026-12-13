@@ -647,11 +647,15 @@ F3              close";
 pub const HELP_EDIT: &str = "\
 == File ==
 F2 / Ctrl+S     save: trailing blanks trimmed, final line break
-                added; Markdown first gets blank lines around
-                headings, lists and ``` blocks, and runs of
-                blank lines shrink to one
+                added, line endings LF; Markdown first gets
+                blank lines around headings, lists and ```
+                blocks, and runs of blank lines shrink to one.
+                If that changes the file, a preview shows the
+                changed lines: f / Enter save formatted, a save
+                as-is (unformatted), Esc cancel (nothing saved)
 F5              Markdown: do that now (undo: Ctrl+Z)
-Esc / F10       exit (asks if unsaved: y / Enter saves)
+Esc / F10       exit (asks if unsaved: y / Enter saves, via the
+                format preview)
                 changed on disk (checked each second, and on
                 save): no edits: read again; else asks:
                 y overwrite, r reload (drops edits), n keep

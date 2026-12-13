@@ -8,7 +8,7 @@ use std::sync::atomic::{AtomicBool, AtomicU64};
 use std::thread;
 use std::time::{Duration, Instant};
 use tc_core::cmdline::{self, LineEdit};
-use tc_core::edit::{self, Editor, Eol, SizeCheck};
+use tc_core::edit::{self, Editor, SizeCheck};
 use tc_core::vfs::{self, Side};
 use tc_core::{
     Error, ops, search,
@@ -50,12 +50,19 @@ pub struct SearchForm {
     pub error: Option<String>,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+/// Lines of the save formatting preview.
+const PREVIEW_LINES: usize = 30;
+
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Step {
     /// The file changed on disk since it was opened.
     Changed,
     Encoding,
-    Eol,
+    /// Save formatting applied as `undo` undo steps; `preview` shows what it changes.
+    Format {
+        undo: usize,
+        preview: String,
+    },
 }
 
 impl Mode {
@@ -164,10 +171,7 @@ impl App {
                 return;
             }
             _ if save => {
-                editor.format_markdown();
-                // shown right away, not only after a reopen
-                editor.tidy();
-                self.next_save_prompt(editor, false, false, Step::Encoding);
+                self.next_save_prompt(editor, false, false, true);
                 return;
             }
             KeyCode::F(5) => self.format_markdown(&mut editor),
@@ -717,7 +721,7 @@ impl App {
         &mut self,
         mut editor: Editor,
         to_utf8: bool,
-        to_lf: bool,
+        format: bool,
         exit: bool,
     ) {
         let (path, total) = (editor.path().to_owned(), editor.line_count() as u64);
@@ -729,11 +733,11 @@ impl App {
         // shortcut: saved inline up to INLINE_BYTES on disk, bigger or remote files keep the worker
         let small = std::fs::metadata(&path).is_ok_and(|m| m.len() <= INLINE_BYTES);
         if upload.is_none() && small {
-            let result = editor.save(to_utf8, to_lf, &AtomicU64::new(0), &AtomicBool::new(false));
+            let result = editor.save(to_utf8, format, &AtomicU64::new(0), &AtomicBool::new(false));
             return self.saved(editor, result, exit);
         }
         self.spawn("Saving", path, total, exit, move |progress, cancel| {
-            let mut result = editor.save(to_utf8, to_lf, progress, cancel);
+            let mut result = editor.save(to_utf8, format, progress, cancel);
             if let (Ok(()), Some((r, target))) = (&result, upload) {
                 // replaces the remote file via temp name + rename, like an overwrite in F5
                 let p = ops::Progress::default();
@@ -827,13 +831,13 @@ impl App {
         };
     }
 
-    /// Ask about encoding, then line ends, only where the file differs from UTF-8/LF.
+    /// Ask about encoding (where the file is not UTF-8), then show what formatting changes.
     pub(super) fn next_save_prompt(
         &mut self,
         editor: Editor,
         exit: bool,
         to_utf8: bool,
-        from: Step,
+        ask_encoding: bool,
     ) {
         if editor.changed_on_disk() {
             self.mode = Mode::AskSave {
@@ -843,17 +847,29 @@ impl App {
                 step: Step::Changed,
             };
         } else {
-            self.save_prompts(editor, exit, to_utf8, from);
+            self.save_prompts(editor, exit, to_utf8, ask_encoding);
         }
     }
 
-    pub(super) fn save_prompts(&mut self, editor: Editor, exit: bool, to_utf8: bool, from: Step) {
-        let step = if from == Step::Encoding && !editor.is_utf8() {
+    pub(super) fn save_prompts(
+        &mut self,
+        mut editor: Editor,
+        exit: bool,
+        to_utf8: bool,
+        ask_encoding: bool,
+    ) {
+        let step = if ask_encoding && !editor.is_utf8() {
             Step::Encoding
-        } else if editor.eol() != Eol::Lf {
-            Step::Eol
         } else {
-            return self.spawn_save(editor, to_utf8, false, exit);
+            // applied to the buffer, so it shows right away; undone again on as-is / cancel
+            let (undo, preview) = editor.format_for_save(PREVIEW_LINES);
+            if preview.is_empty() {
+                return self.spawn_save(editor, to_utf8, true, exit);
+            }
+            Step::Format {
+                undo,
+                preview: preview.join("\n"),
+            }
         };
         self.mode = Mode::AskSave {
             editor,
@@ -861,6 +877,46 @@ impl App {
             exit,
             step,
         };
+    }
+
+    /// Save formatting preview: `f` / Enter saves formatted, `a` as it was, Esc goes back to
+    /// editing; both of the latter undo the formatting.
+    pub(super) fn ask_format_key(
+        &mut self,
+        mut editor: Editor,
+        to_utf8: bool,
+        exit: bool,
+        step: Step,
+        code: KeyCode,
+    ) {
+        let Step::Format { undo, .. } = step else {
+            return;
+        };
+        let format = match code {
+            KeyCode::Char('f' | 'F') | KeyCode::Enter => true,
+            KeyCode::Char('a' | 'A') => false,
+            KeyCode::Esc => {
+                (0..undo).for_each(|_| editor.undo());
+                self.mode = Mode::Edit {
+                    editor,
+                    error: None,
+                };
+                return;
+            }
+            _ => {
+                self.mode = Mode::AskSave {
+                    editor,
+                    to_utf8,
+                    exit,
+                    step,
+                };
+                return;
+            }
+        };
+        if !format {
+            (0..undo).for_each(|_| editor.undo());
+        }
+        self.spawn_save(editor, to_utf8, format, exit);
     }
 
     pub(super) fn leave_editor(&mut self) {
