@@ -1,12 +1,11 @@
-use std::path::Path;
-
 use super::{ACCENT, MARK, MUTED, SELECT_BG, TEXT, mono};
 use crate::primary;
 use eframe::egui::{
     self, Color32, Response, RichText, Sense, Stroke, TextFormat, TextStyle, Ui, Vec2,
     text::LayoutJob, vec2,
 };
-use tc_core::syntax::{self, Kind};
+use tc_core::syntax::{Kind, Level, LineState, Syntax};
+use tc_core::view::{Screen, TAB};
 use tc_gui::app::{App, Mode};
 use tc_gui::fmt::{self, Mark, editor_info};
 use tc_gui::{KeyCode, KeyEvent, KeyModifiers};
@@ -15,10 +14,34 @@ pub(super) fn cell(ui: &Ui) -> Vec2 {
     ui.painter().layout_no_wrap("M".into(), mono(), TEXT).size()
 }
 
+const KEYWORD: Color32 = Color32::from_rgb(198, 120, 221);
+/// CSV column colors, cycling.
+const COLUMNS: [Color32; 8] = [
+    Color32::from_rgb(224, 108, 117),
+    Color32::from_rgb(209, 154, 102),
+    Color32::from_rgb(229, 192, 123),
+    Color32::from_rgb(152, 195, 121),
+    Color32::from_rgb(86, 182, 194),
+    Color32::from_rgb(97, 175, 239),
+    Color32::from_rgb(198, 120, 221),
+    Color32::from_rgb(190, 190, 190),
+];
+
+fn level_color(l: Level) -> Color32 {
+    match l {
+        Level::Fatal => Color32::from_rgb(255, 85, 85),
+        Level::Error => Color32::from_rgb(240, 100, 100),
+        Level::Warn => Color32::from_rgb(229, 192, 123),
+        Level::Info => Color32::from_rgb(152, 195, 121),
+        Level::Debug => Color32::from_rgb(97, 175, 239),
+        Level::Trace => MUTED,
+    }
+}
+
 fn text_format(m: Mark) -> TextFormat {
     let mut f = TextFormat::simple(mono(), TEXT);
     match m.kind {
-        Some(Kind::Keyword) => f.color = Color32::from_rgb(198, 120, 221),
+        Some(Kind::Keyword) => f.color = KEYWORD,
         Some(Kind::Str) => f.color = Color32::from_rgb(152, 195, 121),
         Some(Kind::Number) => f.color = Color32::from_rgb(209, 154, 102),
         Some(Kind::Comment) => {
@@ -27,6 +50,17 @@ fn text_format(m: Mark) -> TextFormat {
         }
         Some(Kind::Bold) => f.color = Color32::WHITE,
         Some(Kind::Italic) => f.italics = true,
+        Some(Kind::Column { idx, header }) => {
+            f.color = COLUMNS[usize::from(idx) % COLUMNS.len()];
+            if header {
+                f.color = f.color.gamma_multiply(1.3);
+                f.underline = Stroke::new(1.0, f.color);
+            }
+        }
+        Some(Kind::Sep) => f.color = MUTED,
+        Some(Kind::Time) => f.color = Color32::from_rgb(86, 156, 170),
+        Some(Kind::Level(l)) => f.color = level_color(l),
+        Some(Kind::Service) => f.color = KEYWORD,
         None => {}
     }
     if m.hit {
@@ -70,6 +104,71 @@ fn paint_text(ui: &mut Ui, job: LayoutJob, reserve: f32) -> Response {
     r
 }
 
+/// Line prefix (chars) highlighted at most; rows further right are highlighted on their own.
+// shortcut: past this column CSV columns and log fields restart per row, upgrade with a per-line state cache
+const KINDS_CAP: usize = 64 * 1024;
+
+/// Syntax kinds per shown row: each line highlighted once, its rows take their slice.
+fn screen_kinds(
+    screen: &Screen,
+    syntax: Option<&Syntax>,
+    line0: Option<u64>,
+) -> Vec<Vec<Option<Kind>>> {
+    let mut st = LineState::default();
+    let lines: Vec<Vec<Option<Kind>>> = (screen.lines.iter().enumerate())
+        .map(|(i, src)| {
+            st.line = line0.map(|n| n + i as u64);
+            fmt::line_kinds(src, syntax, &mut st, TAB)
+        })
+        .collect();
+    (screen.src.iter())
+        .map(|&(i, start)| {
+            lines
+                .get(i)
+                .and_then(|k| k.get(start..))
+                .unwrap_or_default()
+                .to_vec()
+        })
+        .collect()
+}
+
+/// Editor: kinds of line `l` from the column the returned base names, for its rows on screen
+/// (`span` columns from the first one, `start`, whose text is `row`).
+fn editor_kinds(
+    editor: &tc_core::edit::Editor,
+    syntax: Option<&Syntax>,
+    st: &mut LineState,
+    (l, start, row): (usize, usize, &str),
+    span: usize,
+) -> (usize, usize, Vec<Option<Kind>>) {
+    st.line = Some(l as u64);
+    let end = start + span;
+    if end > KINDS_CAP {
+        return (l, start, fmt::line_kinds(row, syntax, st, 1));
+    }
+    (
+        l,
+        0,
+        fmt::line_kinds(&editor.line_head(l, end), syntax, st, 1),
+    )
+}
+
+/// Status line text; a CSV file gets a `sep ;` button in front that cycles the separator.
+fn status_line(ui: &mut Ui, app: &mut App, text: &str) {
+    let sep = app.csv_sep();
+    ui.horizontal(|ui| {
+        if let Some(sep) = sep {
+            let b = ui.small_button(format!("sep {}", fmt::sep_name(sep)));
+            if b.on_hover_text("CSV separator: click for the next")
+                .clicked()
+            {
+                app.cycle_sep();
+            }
+        }
+        ui.label(RichText::new(text).color(MUTED));
+    });
+}
+
 pub(super) fn draw_view(ui: &mut Ui, app: &mut App) {
     let status_h = ui.text_style_height(&TextStyle::Body) + 8.0;
     let Mode::View { title, .. } = &app.mode else {
@@ -79,20 +178,21 @@ pub(super) fn draw_view(ui: &mut Ui, app: &mut App) {
     let (cols, rows, c) = grid(ui, status_h);
     app.page = rows;
     let (search, numbers) = (app.search.clone(), app.view_numbers);
-    let Mode::View { title, view } = &mut app.mode else {
+    let Mode::View { view, .. } = &mut app.mode else {
         return;
     };
     // numbers only while the top line is known, see `Viewer::top_line`
     let top = view.top_line().filter(|_| numbers && !view.hex());
     let gutter = if top.is_some() { 7 } else { 0 };
-    let lang = syntax::lang(Path::new(title.as_str())).filter(|_| !view.hex());
-    let mut fence = false;
+    let syntax = view.syntax.filter(|_| !view.hex());
+    let line0 = view.top_line();
     let mut job = LayoutJob::default();
     let mut shown = Vec::new();
-    match view.rows(rows, cols.saturating_sub(gutter)) {
-        Ok(lines) => {
+    match view.screen(rows, cols.saturating_sub(gutter)) {
+        Ok(screen) => {
+            let kinds = screen_kinds(&screen, syntax.as_ref(), line0);
             let mut n = top.unwrap_or(0);
-            for (first, text) in &lines {
+            for ((first, text), k) in screen.rows.iter().zip(&kinds) {
                 let first = *first;
                 if top.is_some() {
                     let num = if first {
@@ -103,10 +203,10 @@ pub(super) fn draw_view(ui: &mut Ui, app: &mut App) {
                     job.append(&num, 0.0, TextFormat::simple(mono(), MUTED));
                 }
                 n += u64::from(first);
-                let runs = fmt::highlight(text, lang, &mut fence, search.as_ref(), None, (0, &[]));
+                let runs = fmt::highlight(text, k, search.as_ref(), None, (0, &[]));
                 push_runs(&mut job, runs);
             }
-            shown = lines;
+            shown = screen.rows;
         }
         Err(e) => job.append(&e.to_string(), 0.0, TextFormat::simple(mono(), MARK)),
     }
@@ -125,7 +225,8 @@ pub(super) fn draw_view(ui: &mut Ui, app: &mut App) {
                 .rect_filled(sel, 0.0, SELECT_BG.gamma_multiply(0.6));
         }
     }
-    ui.label(RichText::new(&app.note).color(MUTED));
+    let note = app.note.clone();
+    status_line(ui, app, &note);
     match text_mouse(ui, &r, c) {
         Some(TextMouse::Press(row, col, extend)) if row < rows => {
             app.view_select(row, col.saturating_sub(gutter), extend);
@@ -161,10 +262,28 @@ pub(super) fn draw_editor(ui: &mut Ui, app: &mut App) {
     let width = cols.saturating_sub(gutter);
     editor.scroll_to_cursor(rows, width);
     let brackets = editor.brackets();
-    let lang = syntax::lang(editor.path());
-    let mut fence = lang.is_some_and(|l| l.markdown) && editor.in_fence(editor.top);
+    let syntax = editor.syntax;
+    let mut st = LineState {
+        fence: syntax.is_some_and(|s| s.markdown()) && editor.in_fence(editor.top),
+        line: None,
+    };
+    // kinds of the current line: (line, first column they start at, kinds)
+    let mut line_kinds: Option<(usize, usize, Vec<Option<Kind>>)> = None;
     let mut job = LayoutJob::default();
     for (l, start, row) in editor.rows(rows, width) {
+        if line_kinds.as_ref().is_none_or(|k| k.0 != l) {
+            let span = if editor.wrap { width * rows } else { width };
+            line_kinds = Some(editor_kinds(
+                editor,
+                syntax.as_ref(),
+                &mut st,
+                (l, start, &row),
+                span,
+            ));
+        }
+        let kinds = line_kinds.as_ref().map_or(&[][..], |(_, base, k)| {
+            k.get(start - base..).unwrap_or_default()
+        });
         if editor.numbers {
             // continuation rows of a wrapped line get a blank gutter
             let num = if start == 0 || !editor.wrap {
@@ -181,14 +300,7 @@ pub(super) fn draw_editor(ui: &mut Ui, app: &mut App) {
             .filter_map(|p| p.1.checked_sub(start))
             .collect();
         let sel = editor.selection_cols(l);
-        let runs = fmt::highlight(
-            &row,
-            lang,
-            &mut fence,
-            search.as_ref(),
-            sel,
-            (start, &marks),
-        );
+        let runs = fmt::highlight(&row, kinds, search.as_ref(), sel, (start, &marks));
         push_runs(&mut job, runs);
     }
     let r = paint_text(ui, job, status_h);
@@ -198,7 +310,8 @@ pub(super) fn draw_editor(ui: &mut Ui, app: &mut App) {
         ui.painter()
             .vline(at.x, at.y..=at.y + c.y, Stroke::new(2.0, ACCENT));
     }
-    ui.label(RichText::new(editor_info(editor, &note)).color(MUTED));
+    let info = editor_info(editor, &note);
+    status_line(ui, app, &info);
     app.page = rows;
     let cell_of = |row: usize, col: usize| {
         let col = col.checked_sub(gutter).filter(|&x| x < width);

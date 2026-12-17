@@ -13,7 +13,7 @@ use tc_core::cmdline::LineEdit;
 use tc_core::edit::{Editor, Eol, human};
 use tc_core::find::{Hit, MAX_RESULTS};
 use tc_core::panel::{CompareKind, Entry, SortKey};
-use tc_core::syntax::{self, Kind, Lang};
+use tc_core::syntax::{self, Kind, LineState, Syntax};
 use tc_remote::Prompt;
 use unicode_width::{UnicodeWidthChar, UnicodeWidthStr};
 
@@ -791,26 +791,51 @@ pub struct Mark {
     pub bracket: bool,
 }
 
-/// `row` split into runs of equal [`Mark`]: `lang` syntax, matches of `re`, the selected columns
-/// (counted from the first column of the line, minus `left`) and `brackets` columns.
-// shortcut: matches the shown text, so a pattern with \t or one cut at the left edge can differ from the real match
+/// Status line name of a CSV separator.
+pub fn sep_name(sep: char) -> String {
+    match sep {
+        '\t' => "tab".into(),
+        ' ' => "space".into(),
+        c => c.to_string(),
+    }
+}
+
+/// Syntax kind per shown column of the line `src` (a tab takes `tab` columns); empty without `syntax`.
+pub fn line_kinds(
+    src: &str,
+    syntax: Option<&Syntax>,
+    st: &mut LineState,
+    tab: usize,
+) -> Vec<Option<Kind>> {
+    let Some(syn) = syntax else {
+        return Vec::new();
+    };
+    let mut by_byte = vec![None; src.len()];
+    for (r, kind) in syntax::tokens(syn, src, st) {
+        by_byte[r].fill(Some(kind));
+    }
+    let mut out = Vec::with_capacity(src.len());
+    for (i, c) in src.char_indices() {
+        let n = if c == '\t' { tab } else { 1 };
+        out.extend(std::iter::repeat_n(by_byte[i], n));
+    }
+    out
+}
+
+/// `row` split into runs of equal [`Mark`]: `kinds` per column of the row (from
+/// [`line_kinds`]), matches of `re`, the selected columns (counted from the first column of
+/// the line, minus `left`) and `brackets` columns.
 pub fn highlight(
     row: &str,
-    lang: Option<&Lang>,
-    fence: &mut bool,
+    kinds: &[Option<Kind>],
     re: Option<&Regex>,
     sel: Option<(usize, usize)>,
     (left, brackets): (usize, &[usize]),
 ) -> Vec<(String, Mark)> {
     let mut marks = vec![Mark::default(); row.chars().count()];
     let at = |byte: usize| row[..byte].chars().count();
-    for (r, kind) in lang
-        .map(|l| syntax::tokens(l, row, fence))
-        .unwrap_or_default()
-    {
-        for m in &mut marks[at(r.start)..at(r.end)] {
-            m.kind = Some(kind);
-        }
+    for (m, k) in marks.iter_mut().zip(kinds) {
+        m.kind = *k;
     }
     for found in re.into_iter().flat_map(|re| re.find_iter(row)) {
         for m in &mut marks[at(found.start())..at(found.end())] {
@@ -840,7 +865,32 @@ pub fn highlight(
 
 #[cfg(test)]
 mod tests {
-    use super::{UnicodeWidthStr, elide, fit, fmt_date, thousands};
+    use super::{UnicodeWidthStr, elide, fit, fmt_date, highlight, line_kinds, thousands};
+    use tc_core::syntax::{Kind, LineState, detect};
+
+    #[test]
+    fn line_kinds_expand_tabs_and_rows_slice_them() {
+        let syn = detect(std::path::Path::new("a.tsv"), &[]);
+        let k = line_kinds("a\tbb", syn.as_ref(), &mut LineState::default(), 4);
+        let col = |idx| Some(Kind::Column { idx, header: false });
+        assert_eq!(
+            k,
+            [
+                col(0),
+                Some(Kind::Sep),
+                Some(Kind::Sep),
+                Some(Kind::Sep),
+                Some(Kind::Sep),
+                col(1),
+                col(1)
+            ]
+        );
+        // a wrapped row starting at column 5 keeps the second column's color
+        let runs = highlight("bb", &k[5..], None, None, (0, &[]));
+        assert_eq!(runs.len(), 1);
+        assert_eq!(runs[0].1.kind, col(1));
+        assert!(line_kinds("x", None, &mut LineState::default(), 4).is_empty());
+    }
 
     #[test]
     fn elide_keeps_both_ends() {

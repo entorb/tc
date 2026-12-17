@@ -8,6 +8,8 @@ use std::time::SystemTime;
 use encoding_rs::Encoding;
 use regex::Regex;
 
+use crate::syntax::{self, Syntax};
+
 /// Bytes searched per step when scanning backwards for a line start.
 const CHUNK: usize = 8 * 1024;
 /// Longest line part shown; the rest of the line is skipped.
@@ -29,7 +31,22 @@ pub struct Viewer {
     hex: bool,
     /// Modification time at open, to notice outside changes.
     mtime: Option<SystemTime>,
+    /// Highlighting by name and first lines; a separator picked by hand survives reloads.
+    pub syntax: Option<Syntax>,
 }
+
+/// Screen rows with the lines they come from, for highlighting before tab expansion.
+pub struct Screen {
+    /// First row of its line, text as shown (tabs expanded).
+    pub rows: Vec<(bool, String)>,
+    /// Per row: index into `lines` and its first column in the tab-expanded line.
+    pub src: Vec<(usize, usize)>,
+    /// Decoded lines, tabs kept, capped like the shown text (4 KiB).
+    pub lines: Vec<String>,
+}
+
+/// Columns a tab takes in the viewer.
+pub const TAB: usize = 4;
 
 impl Viewer {
     pub fn open(path: &Path) -> io::Result<Self> {
@@ -42,6 +59,13 @@ impl Viewer {
         let mut det = chardetng::EncodingDetector::new(chardetng::Iso2022JpDetection::Deny);
         det.feed(&head, head.len() < CHUNK);
         let encoding = det.guess(None, chardetng::Utf8Detection::Allow);
+        let syntax = syntax::detect(
+            path,
+            &head_lines(encoding, &head)
+                .iter()
+                .map(String::as_str)
+                .collect::<Vec<_>>(),
+        );
         Ok(Self {
             path: path.to_owned(),
             file,
@@ -53,7 +77,20 @@ impl Viewer {
             top_line: Some(0),
             hex: false,
             mtime: meta.modified().ok(),
+            syntax,
         })
+    }
+
+    /// CSV: switch to the next separator (header guessed again).
+    pub fn cycle_sep(&mut self) -> io::Result<()> {
+        self.file.seek(SeekFrom::Start(0))?;
+        let mut head = Vec::with_capacity(CHUNK);
+        (&self.file).take(CHUNK as u64).read_to_end(&mut head)?;
+        let lines = head_lines(self.encoding, &head);
+        if let Some(s) = &mut self.syntax {
+            s.cycle_sep(&lines.iter().map(String::as_str).collect::<Vec<_>>());
+        }
+        Ok(())
     }
 
     /// The file was written (time or size changed) since it was opened.
@@ -68,6 +105,7 @@ impl Viewer {
         let mut fresh = Self::open(&self.path)?;
         fresh.wrap = self.wrap;
         fresh.left = self.left;
+        fresh.syntax = self.syntax;
         fresh.set_hex(self.hex)?;
         if self.top <= fresh.len {
             // shortcut: a rewritten file may put `top` mid-line, fine for appended logs
@@ -271,35 +309,59 @@ impl Viewer {
     /// Up to `count` screen rows from the top; the flag marks the first row of a line.
     /// Wrap on: lines are cut into `width` columns (`left` ignored), else one row per line.
     pub fn rows(&mut self, count: usize, width: usize) -> io::Result<Vec<(bool, String)>> {
+        Ok(self.screen(count, width)?.rows)
+    }
+
+    /// [`Self::rows`] with their source lines.
+    pub fn screen(&mut self, count: usize, width: usize) -> io::Result<Screen> {
         if self.hex {
-            return self.hex_rows(count);
+            let rows = self.hex_rows(count)?;
+            return Ok(Screen {
+                rows,
+                src: Vec::new(),
+                lines: Vec::new(),
+            });
         }
         self.file.seek(SeekFrom::Start(self.top))?;
         let mut reader = BufReader::new(&self.file);
-        let mut rows = Vec::with_capacity(count);
+        let mut out = Screen {
+            rows: Vec::with_capacity(count),
+            src: Vec::new(),
+            lines: Vec::new(),
+        };
         let mut buf = Vec::new();
-        while rows.len() < count {
+        while out.rows.len() < count {
             if read_line(&mut reader, &mut buf)? == 0 {
                 break;
             }
-            let text = self
+            let raw = self
                 .encoding
                 .decode_without_bom_handling(&buf)
                 .0
-                .replace('\t', "    ");
+                .into_owned();
+            let text = raw.replace('\t', &" ".repeat(TAB));
+            let line = out.lines.len();
+            out.lines.push(raw);
             if !self.wrap {
-                rows.push((true, text.chars().skip(self.left).take(width).collect()));
+                out.rows
+                    .push((true, text.chars().skip(self.left).take(width).collect()));
+                out.src.push((line, self.left));
                 continue;
             }
             let chars: Vec<char> = text.chars().collect();
-            let mut parts = chars.chunks(width.max(1));
-            rows.push((true, parts.next().unwrap_or_default().iter().collect()));
-            for part in parts.take(count - rows.len().min(count)) {
-                rows.push((false, part.iter().collect()));
+            let w = width.max(1);
+            for (k, part) in chars.chunks(w).enumerate().take(count - out.rows.len()) {
+                out.rows.push((k == 0, part.iter().collect()));
+                out.src.push((line, k * w));
+            }
+            if chars.is_empty() {
+                out.rows.push((true, String::new()));
+                out.src.push((line, 0));
             }
         }
-        rows.truncate(count);
-        Ok(rows)
+        out.rows.truncate(count);
+        out.src.truncate(count);
+        Ok(out)
     }
 
     /// Reads only `count` rows of 16 bytes from the top.
@@ -370,6 +432,16 @@ fn hex_row(off: u64, bytes: &[u8]) -> String {
         }
     }));
     s
+}
+
+/// The first [`syntax::HEAD_LINES`] lines of `head` (the file start), the cut last one dropped.
+fn head_lines(encoding: &'static Encoding, head: &[u8]) -> Vec<String> {
+    let text = encoding.decode_without_bom_handling(head).0;
+    let mut lines: Vec<&str> = text.lines().take(syntax::HEAD_LINES + 1).collect();
+    if lines.len() > syntax::HEAD_LINES || (head.len() == CHUNK && !text.ends_with('\n')) {
+        lines.pop();
+    }
+    lines.into_iter().map(str::to_owned).collect()
 }
 
 /// Reads one line, capped at `MAX_LINE`, into `buf` without its line end.
@@ -584,6 +656,22 @@ mod tests {
         for bad in ["0x", "zz", ""] {
             assert_eq!(parse_offset(bad), None);
         }
+    }
+
+    #[test]
+    fn tsv_detected_and_screen_keeps_tabs() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("a.TSV");
+        fs::write(&path, "name\tn\nab\t1\n").unwrap();
+        let mut v = Viewer::open(&path).unwrap();
+        assert_eq!(v.syntax.and_then(|s| s.sep()), Some('\t'));
+        v.wrap = true;
+        let s = v.screen(10, 4).unwrap();
+        assert_eq!(s.lines, ["name\tn", "ab\t1"]);
+        // "name    n": rows "name", "    ", "n" start at columns 0, 4, 8 of line 0
+        assert_eq!(s.src, [(0, 0), (0, 4), (0, 8), (1, 0), (1, 4)]);
+        v.cycle_sep().unwrap();
+        assert_eq!(v.syntax.and_then(|s| s.sep()), Some('|'));
     }
 
     #[test]

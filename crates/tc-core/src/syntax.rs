@@ -1,8 +1,12 @@
-//! Line-local syntax highlighting: comments, strings, numbers and keywords per file type.
+//! Line-local syntax highlighting: comments, strings, numbers and keywords per file type,
+//! CSV columns and log fields.
 // shortcut: line-local, multi-line comments/strings and wrapped/h-scrolled row fragments lose state; upgrade with a per-line state cache if needed
 
 use std::ops::Range;
 use std::path::Path;
+
+mod csv;
+mod log;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Kind {
@@ -12,6 +16,137 @@ pub enum Kind {
     Comment,
     Bold,
     Italic,
+    /// CSV cell of the 0-based column `idx` (mod 256); `header`: of the header line.
+    Column {
+        idx: u8,
+        header: bool,
+    },
+    /// CSV separator.
+    Sep,
+    /// Log timestamp.
+    Time,
+    Level(Level),
+    /// Log service, logger or thread name.
+    Service,
+}
+
+/// Log severity.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Level {
+    Fatal,
+    Error,
+    Warn,
+    Info,
+    Debug,
+    Trace,
+}
+
+/// How a file is highlighted, chosen at open from its name and first lines.
+#[derive(Clone, Copy)]
+pub enum Syntax {
+    Code(&'static Lang),
+    /// `w3c`: IIS / W3C extended log, space separated with `#` header lines.
+    Csv {
+        sep: char,
+        header: bool,
+        w3c: bool,
+    },
+    Log,
+}
+
+/// State carried from line to line while highlighting.
+#[derive(Default)]
+pub struct LineState {
+    /// Inside a markdown code fence.
+    pub fence: bool,
+    /// 0-based number of the line, `None` when unknown (viewer after a jump).
+    pub line: Option<u64>,
+}
+
+/// Lines read from the file start for [`detect`].
+pub const HEAD_LINES: usize = 20;
+
+/// Highlighting for `path` (name, case ignored); `head` are the first lines, for CSV
+/// separator and header and W3C logs. `None` for unknown or non-UTF-8 names.
+pub fn detect(path: &Path, head: &[&str]) -> Option<Syntax> {
+    let name = path.file_name()?.to_str()?.to_ascii_lowercase();
+    let ext = name.rsplit_once('.').map_or("", |(_, e)| e);
+    let csv = |fallback| {
+        let sep = csv::sniff_sep(head, fallback);
+        let header = csv::sniff_header(head, sep);
+        Some(Syntax::Csv {
+            sep,
+            header,
+            w3c: false,
+        })
+    };
+    match ext {
+        "csv" => return csv(','),
+        "tsv" | "tab" => return csv('\t'),
+        "psv" => return csv('|'),
+        "jsonl" | "ndjson" => return Some(Syntax::Log),
+        _ => {}
+    }
+    if !is_log(&name, ext) {
+        return lang(path).map(Syntax::Code);
+    }
+    let w3c = head.first().is_some_and(|l| {
+        ["#Software:", "#Version:", "#Fields:"]
+            .iter()
+            .any(|p| l.starts_with(p))
+    });
+    Some(if w3c {
+        Syntax::Csv {
+            sep: ' ',
+            header: false,
+            w3c: true,
+        }
+    } else {
+        Syntax::Log
+    })
+}
+
+/// `*.log`, rotated `*.log.1` / `*.log.2025-12-01`, `syslog`, `messages` (and rotated), `*.out`, `*.err`.
+fn is_log(name: &str, ext: &str) -> bool {
+    matches!(ext, "log" | "out" | "err")
+        || name.contains(".log.")
+        || ["syslog", "messages"]
+            .iter()
+            .any(|n| name == *n || name.strip_prefix(n).is_some_and(|r| r.starts_with('.')))
+}
+
+impl Syntax {
+    pub fn markdown(&self) -> bool {
+        matches!(self, Self::Code(l) if l.markdown)
+    }
+
+    /// CSV separator, `None` for other files.
+    pub fn sep(&self) -> Option<char> {
+        match self {
+            Self::Csv { sep, .. } => Some(*sep),
+            _ => None,
+        }
+    }
+
+    /// CSV: the next separator of `, ; tab | space`, header guessed again from `head`.
+    pub fn cycle_sep(&mut self, head: &[&str]) {
+        if let Self::Csv { sep, header, .. } = self {
+            let i = csv::SEPS.iter().position(|s| s == sep).map_or(0, |i| i + 1);
+            *sep = csv::SEPS[i % csv::SEPS.len()];
+            *header = csv::sniff_header(head, *sep);
+        }
+    }
+}
+
+/// Highlighted byte ranges of `line`, in order; `st` carries the markdown fence and line number.
+pub fn tokens(syntax: &Syntax, line: &str, st: &mut LineState) -> Vec<(Range<usize>, Kind)> {
+    match syntax {
+        Syntax::Code(lang) => code_tokens(lang, line, &mut st.fence),
+        Syntax::Csv { sep, header, w3c } => {
+            csv::tokens(line, *sep, *header && st.line == Some(0), *w3c)
+        }
+        Syntax::Log => log::tokens(line),
+    }
 }
 
 pub struct Lang {
@@ -626,9 +761,9 @@ pub fn md_extra_blanks(lines: &[&str]) -> Vec<usize> {
     out
 }
 
-/// Highlighted byte ranges of `line`, in order. `fence` is the markdown code-fence
-/// state, carried from row to row by the caller.
-pub fn tokens(lang: &Lang, line: &str, fence: &mut bool) -> Vec<(Range<usize>, Kind)> {
+/// Highlighted byte ranges of a code `line`, in order. `fence` is the markdown code-fence
+/// state, carried from line to line by the caller.
+fn code_tokens(lang: &Lang, line: &str, fence: &mut bool) -> Vec<(Range<usize>, Kind)> {
     if lang.markdown
         && let Some(out) = markdown_line(line, fence)
     {
@@ -781,7 +916,7 @@ mod tests {
 
     fn kinds<'a>(path: &str, line: &'a str) -> Vec<(&'a str, Kind)> {
         let lang = lang(Path::new(path)).unwrap();
-        tokens(lang, line, &mut false)
+        code_tokens(lang, line, &mut false)
             .into_iter()
             .map(|(r, k)| (&line[r], k))
             .collect()
@@ -874,7 +1009,10 @@ mod tests {
         let md = lang(Path::new("a.md")).unwrap();
         let mut fence = false;
         let rows = ["```sh", "ls # list", "# not a heading", "```", "# Heading"];
-        let got: Vec<_> = rows.iter().map(|r| tokens(md, r, &mut fence)).collect();
+        let got: Vec<_> = rows
+            .iter()
+            .map(|r| code_tokens(md, r, &mut fence))
+            .collect();
         assert_eq!(got[0], [(0..5, Kind::Str)]);
         assert_eq!(got[1], [(3..9, Kind::Comment)]);
         assert_eq!(got[2], [(0..15, Kind::Comment)]);
@@ -896,6 +1034,99 @@ mod tests {
             ]
         );
         assert_eq!(kinds("a.rs", "Let"), []);
+    }
+
+    #[test]
+    fn detect_by_name() {
+        let d = |name: &str, head: &[&str]| detect(Path::new(name), head);
+        assert!(matches!(
+            d("a.CSV", &["a;b", "1;2"]),
+            Some(Syntax::Csv {
+                sep: ';',
+                header: true,
+                ..
+            })
+        ));
+        assert!(matches!(
+            d("a.tsv", &[]),
+            Some(Syntax::Csv {
+                sep: '\t',
+                header: false,
+                ..
+            })
+        ));
+        assert!(matches!(
+            d("a.psv", &[]),
+            Some(Syntax::Csv { sep: '|', .. })
+        ));
+        for log in [
+            "app.log",
+            "app.log.1",
+            "x.log.2025-12-01",
+            "syslog",
+            "messages.2",
+            "nohup.out",
+            "e.err",
+            "a.jsonl",
+            "b.ndjson",
+        ] {
+            assert!(matches!(d(log, &[]), Some(Syntax::Log)), "{log}");
+        }
+        assert!(matches!(
+            d("u_ex.log", &["#Software: Microsoft IIS"]),
+            Some(Syntax::Csv {
+                sep: ' ',
+                w3c: true,
+                ..
+            })
+        ));
+        assert!(matches!(d("a.rs", &[]), Some(Syntax::Code(_))));
+        assert!(d("syslogd.conf.bak", &[]).is_none());
+        assert!(d("catalog", &[]).is_none());
+    }
+
+    #[test]
+    fn csv_header_only_on_line_zero_and_cycle() {
+        let mut syn = detect(Path::new("a.csv"), &["a,b", "1,2"]).unwrap();
+        let first = LineState {
+            fence: false,
+            line: Some(0),
+        };
+        let header = |st: &mut LineState| tokens(&syn, "a,b", st)[0].1;
+        assert_eq!(
+            header(&mut LineState {
+                line: Some(0),
+                ..first
+            }),
+            Kind::Column {
+                idx: 0,
+                header: true
+            }
+        );
+        assert_eq!(
+            header(&mut LineState {
+                line: Some(1),
+                ..first
+            }),
+            Kind::Column {
+                idx: 0,
+                header: false
+            }
+        );
+        assert_eq!(
+            header(&mut LineState::default()),
+            Kind::Column {
+                idx: 0,
+                header: false
+            }
+        );
+        syn.cycle_sep(&["a,b", "1,2"]);
+        assert_eq!(syn.sep(), Some(';'));
+        assert!(matches!(syn, Syntax::Csv { header: false, .. }));
+        for _ in 0..4 {
+            syn.cycle_sep(&[]);
+        }
+        assert_eq!(syn.sep(), Some(','));
     }
 
     #[test]

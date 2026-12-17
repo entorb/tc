@@ -10,7 +10,8 @@ use encoding_rs::{Encoding, UTF_8};
 use regex::Regex;
 use ropey::Rope;
 
-use crate::{Error, Result, io_err, syntax};
+use crate::syntax::{self, Syntax};
+use crate::{Error, Result, io_err};
 
 mod io;
 mod preview;
@@ -62,6 +63,8 @@ pub struct Editor {
     pub numbers: bool,
     /// Modification time at open or last save, to warn about outside changes.
     mtime: Option<SystemTime>,
+    /// Highlighting by name and first lines.
+    pub syntax: Option<Syntax>,
 }
 
 impl Editor {
@@ -98,6 +101,35 @@ impl Editor {
 
     pub fn eol(&self) -> Eol {
         self.eol
+    }
+
+    /// The first `n` chars of line `i`, without its line break.
+    pub fn line_head(&self, i: usize, n: usize) -> String {
+        let l = self.rope.line(i);
+        l.chars().take(n.min(self.line_len(i))).collect()
+    }
+
+    /// The first [`syntax::HEAD_LINES`] lines, capped at 4 KiB chars each.
+    fn head_lines(&self) -> Vec<String> {
+        let n = self.line_count().min(syntax::HEAD_LINES);
+        (0..n).map(|i| self.line_head(i, 4096)).collect()
+    }
+
+    /// Highlighting guessed again from the name and first lines.
+    pub(crate) fn detect_syntax(&mut self) {
+        let head = self.head_lines();
+        self.syntax = syntax::detect(
+            &self.path,
+            &head.iter().map(String::as_str).collect::<Vec<_>>(),
+        );
+    }
+
+    /// CSV: switch to the next separator (header guessed again).
+    pub fn cycle_sep(&mut self) {
+        let head = self.head_lines();
+        if let Some(s) = &mut self.syntax {
+            s.cycle_sep(&head.iter().map(String::as_str).collect::<Vec<_>>());
+        }
     }
 
     pub fn line_count(&self) -> usize {

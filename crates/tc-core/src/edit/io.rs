@@ -58,7 +58,7 @@ impl Editor {
                 break;
             }
         }
-        Ok(Self {
+        let mut ed = Self {
             rope: builder.finish(),
             path: path.to_owned(),
             encoding,
@@ -74,7 +74,10 @@ impl Editor {
             wrap: false,
             numbers: true,
             mtime,
-        })
+            syntax: None,
+        };
+        ed.detect_syntax();
+        Ok(ed)
     }
 
     /// Atomic replace of the (symlink-resolved) target; `format`: trailing blanks trimmed, a final

@@ -804,6 +804,30 @@ impl App {
         }
     }
 
+    /// CSV separator of the viewed or edited file, for the status line.
+    pub fn csv_sep(&mut self) -> Option<char> {
+        match &mut self.mode {
+            Mode::View { view, .. } if !view.hex() => view.syntax?.sep(),
+            mode => mode.editor_mut()?.syntax?.sep(),
+        }
+    }
+
+    /// Click on the status line separator: the next one of `, ; tab | space`.
+    pub fn cycle_sep(&mut self) {
+        match &mut self.mode {
+            Mode::View { view, .. } => {
+                if let Err(e) = view.cycle_sep() {
+                    self.note = e.to_string();
+                }
+            }
+            mode => {
+                if let Some(ed) = mode.editor_mut() {
+                    ed.cycle_sep();
+                }
+            }
+        }
+    }
+
     /// Read the edited file again, edits dropped; cursor line and view settings stay.
     pub(super) fn reload_editor(&mut self, editor: Editor) {
         let (path, line) = (editor.path().to_owned(), editor.cursor.0 + 1);
@@ -814,6 +838,7 @@ impl App {
             Ok(mut fresh) => {
                 fresh.goto_line(line);
                 (fresh.wrap, fresh.numbers) = (editor.wrap, editor.numbers);
+                fresh.syntax = editor.syntax;
                 Mode::Edit {
                     editor: fresh,
                     error: None,

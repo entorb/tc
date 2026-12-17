@@ -648,6 +648,10 @@ h / Alt+H       hex view (offset | bytes | ASCII)
 Alt+Left/Right  previous / next file of the panel (skips dirs and media)
 w / Alt+W       wrap long lines
 l / Alt+L       line numbers
+Click sep       CSV/TSV (status line): next separator of
+                , ; tab | space (guessed from the first lines)
+                colors: code, CSV columns (header underlined),
+                logs: time, level, service
 Mouse drag      select shown text (Shift+click extends); keys
                 and scrolling drop it
 Double click    select the word; triple click: the line
@@ -727,7 +731,11 @@ Alt+Up/Down     move line / selected lines up / down
 Alt+Shift+Up    copy line above (Alt+Shift+Down: below)
 Ctrl+Enter      new line below (Ctrl+Shift+Enter: above)
 Alt+W           wrap on / off
-Alt+L           line numbers on / off";
+Alt+L           line numbers on / off
+Click sep       CSV/TSV (status line): next separator of
+                , ; tab | space (guessed from the first lines)
+                colors: code, CSV columns (header underlined),
+                logs: time, level, service";
 
 pub const HELP_SEARCH: &str = "\
 == Fields ==
