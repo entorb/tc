@@ -2,6 +2,8 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 mod crash;
+#[cfg(any(windows, target_os = "macos"))]
+mod dragout;
 mod draw;
 mod icon;
 mod keys;
@@ -118,7 +120,8 @@ impl eframe::App for Gui {
         self.drawn = Instant::now();
     }
 
-    fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
+    #[cfg_attr(not(any(windows, target_os = "macos")), expect(unused_variables))]
+    fn ui(&mut self, ui: &mut egui::Ui, frame: &mut eframe::Frame) {
         let ctx = ui.ctx().clone();
         self.input(&ctx);
         self.app.tick();
@@ -133,6 +136,8 @@ impl eframe::App for Gui {
             ctx.set_zoom_factor(self.app.zoom);
         }
         draw::draw(ui, &mut self.app, &mut self.look);
+        #[cfg(any(windows, target_os = "macos"))]
+        dragout::poll(&ctx, frame, &mut self.app);
         if self.app.quit {
             ctx.send_viewport_cmd(ViewportCommand::Close);
         }

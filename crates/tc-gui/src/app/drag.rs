@@ -39,6 +39,17 @@ impl App {
         self.confirm_with(if shift { Op::Move } else { Op::Copy }, paths);
     }
 
+    /// The panel drag leaves the window: its files for a native drag (local panels only).
+    pub fn drag_out(&mut self) -> Option<Vec<PathBuf>> {
+        let (src, _) = self.drag.as_ref()?;
+        let panel = &self.panels[*src];
+        // remote / archive: the drag stays, a drop on the other panel still copies
+        if panel.remote().is_some() || panel.archive().is_some() {
+            return None;
+        }
+        self.drag.take().map(|(_, paths)| paths)
+    }
+
     /// Files dropped from outside tc onto panel `i`: the copy dialog into its directory.
     pub fn drop_files(&mut self, i: usize, paths: Vec<PathBuf>) {
         if paths.is_empty() || self.input.is_some() || !matches!(self.mode, Mode::Normal) {

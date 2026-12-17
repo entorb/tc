@@ -83,7 +83,8 @@ Right click     menu: view, edit, copy, move, rename, delete,
 Double click    open directory / archive, view file
 Drag entry      to the other panel: copy dialog (Shift held at
                 the drop: move); a selected entry drags the
-                selection
+                selection; out of the window: copy to Explorer /
+                Finder (Windows, macOS; local panels)
 Drop from OS    files dropped from a file manager: copy dialog
                 into the panel under the pointer
 Click title     sort by name / ext / size / date (again: reverse)
