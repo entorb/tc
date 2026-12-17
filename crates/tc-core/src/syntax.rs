@@ -19,6 +19,8 @@ pub struct Lang {
     pub markdown: bool,
     /// Line comments only at the line start (after spaces), like `.properties`.
     comment_at_start: bool,
+    /// Keywords match in any case (SQL); the list is lowercase then.
+    ignore_case: bool,
     line: &'static [&'static str],
     block: Option<(&'static str, &'static str)>,
     quotes: &'static str,
@@ -89,6 +91,7 @@ const RUST: Lang = Lang {
     line: &["//"],
     markdown: false,
     comment_at_start: false,
+    ignore_case: false,
     block: Some(("/*", "*/")),
     quotes: "\"",
     keywords: &[
@@ -103,6 +106,7 @@ const C: Lang = Lang {
     line: &["//"],
     markdown: false,
     comment_at_start: false,
+    ignore_case: false,
     block: Some(("/*", "*/")),
     quotes: "\"'",
     keywords: C_LIKE,
@@ -112,6 +116,7 @@ const JS: Lang = Lang {
     line: &["//"],
     markdown: false,
     comment_at_start: false,
+    ignore_case: false,
     block: Some(("/*", "*/")),
     quotes: "\"'`",
     keywords: &[
@@ -170,6 +175,7 @@ const JAVA: Lang = Lang {
     line: &["//"],
     markdown: false,
     comment_at_start: false,
+    ignore_case: false,
     block: Some(("/*", "*/")),
     quotes: "\"'",
     keywords: &[
@@ -235,6 +241,7 @@ const GO: Lang = Lang {
     line: &["//"],
     markdown: false,
     comment_at_start: false,
+    ignore_case: false,
     block: Some(("/*", "*/")),
     quotes: "\"'`",
     keywords: &[
@@ -273,6 +280,7 @@ const PYTHON: Lang = Lang {
     line: &["#"],
     markdown: false,
     comment_at_start: false,
+    ignore_case: false,
     block: None,
     quotes: "\"'",
     keywords: &[
@@ -287,6 +295,7 @@ const SHELL: Lang = Lang {
     line: &["#"],
     markdown: false,
     comment_at_start: false,
+    ignore_case: false,
     block: None,
     quotes: "\"'",
     keywords: &[
@@ -299,6 +308,7 @@ const RUBY: Lang = Lang {
     line: &["#"],
     markdown: false,
     comment_at_start: false,
+    ignore_case: false,
     block: None,
     quotes: "\"'",
     keywords: &[
@@ -312,6 +322,7 @@ const LUA: Lang = Lang {
     line: &["--"],
     markdown: false,
     comment_at_start: false,
+    ignore_case: false,
     block: None,
     quotes: "\"'",
     keywords: &[
@@ -324,6 +335,7 @@ const PHP: Lang = Lang {
     line: &["//", "#"],
     markdown: false,
     comment_at_start: false,
+    ignore_case: false,
     block: Some(("/*", "*/")),
     quotes: "\"'",
     keywords: &[
@@ -372,16 +384,80 @@ const SQL: Lang = Lang {
     line: &["--"],
     markdown: false,
     comment_at_start: false,
+    ignore_case: true,
     block: Some(("/*", "*/")),
     quotes: "'\"",
     keywords: &[
-        "select", "from", "where", "and", "or", "not", "insert", "into", "values", "update", "set",
-        "delete", "create", "table", "drop", "alter", "index", "join", "left", "right", "inner",
-        "outer", "on", "group", "by", "order", "having", "limit", "as", "null", "is", "in",
-        "primary", "key", "SELECT", "FROM", "WHERE", "AND", "OR", "NOT", "INSERT", "INTO",
-        "VALUES", "UPDATE", "SET", "DELETE", "CREATE", "TABLE", "DROP", "ALTER", "INDEX", "JOIN",
-        "LEFT", "RIGHT", "INNER", "OUTER", "ON", "GROUP", "BY", "ORDER", "HAVING", "LIMIT", "AS",
-        "NULL", "IS", "IN", "PRIMARY", "KEY",
+        "select",
+        "from",
+        "where",
+        "and",
+        "or",
+        "not",
+        "insert",
+        "into",
+        "values",
+        "update",
+        "set",
+        "delete",
+        "create",
+        "table",
+        "drop",
+        "alter",
+        "index",
+        "join",
+        "left",
+        "right",
+        "inner",
+        "outer",
+        "on",
+        "group",
+        "by",
+        "order",
+        "having",
+        "limit",
+        "as",
+        "null",
+        "is",
+        "in",
+        "primary",
+        "key",
+        "distinct",
+        "union",
+        "all",
+        "case",
+        "when",
+        "then",
+        "else",
+        "end",
+        "exists",
+        "between",
+        "like",
+        "with",
+        "returning",
+        "default",
+        "unique",
+        "foreign",
+        "references",
+        "constraint",
+        "view",
+        "begin",
+        "commit",
+        "rollback",
+        "true",
+        "false",
+        "asc",
+        "desc",
+        "count",
+        "sum",
+        "avg",
+        "min",
+        "max",
+        "offset",
+        "cross",
+        "full",
+        "natural",
+        "using",
     ],
 };
 
@@ -389,6 +465,7 @@ const CONF: Lang = Lang {
     line: &["#", ";"],
     markdown: false,
     comment_at_start: false,
+    ignore_case: false,
     block: None,
     quotes: "\"'",
     keywords: &["true", "false", "yes", "no", "on", "off", "null"],
@@ -398,6 +475,7 @@ const PROPERTIES: Lang = Lang {
     line: &["#", "!"],
     markdown: false,
     comment_at_start: true,
+    ignore_case: false,
     block: None,
     quotes: "",
     keywords: &["true", "false"],
@@ -407,6 +485,7 @@ const JSON: Lang = Lang {
     line: &[],
     markdown: false,
     comment_at_start: false,
+    ignore_case: false,
     block: None,
     quotes: "\"",
     keywords: &["true", "false", "null"],
@@ -416,6 +495,7 @@ const MARKUP: Lang = Lang {
     line: &[],
     markdown: false,
     comment_at_start: false,
+    ignore_case: false,
     block: Some(("<!--", "-->")),
     quotes: "\"'",
     keywords: &[],
@@ -425,6 +505,7 @@ const MARKDOWN: Lang = Lang {
     line: &[],
     markdown: true,
     comment_at_start: false,
+    ignore_case: false,
     block: Some(("<!--", "-->")),
     quotes: "`",
     keywords: &[],
@@ -626,7 +707,13 @@ fn word_token(lang: &Lang, w: &str, c: char, r: Range<usize>, out: &mut Vec<(Ran
         if !lang.markdown {
             out.push((r, Kind::Number));
         }
-    } else if lang.keywords.contains(&w) {
+    } else if lang.keywords.iter().any(|k| {
+        if lang.ignore_case {
+            k.eq_ignore_ascii_case(w)
+        } else {
+            *k == w
+        }
+    }) {
         out.push((r, Kind::Keyword));
     }
 }
@@ -794,6 +881,21 @@ mod tests {
         assert_eq!(got[3], [(0..3, Kind::Str)]);
         assert_eq!(got[4], [(0..9, Kind::Keyword)]);
         assert!(!fence);
+    }
+
+    #[test]
+    fn sql_keywords_ignore_case() {
+        assert_eq!(
+            kinds("q.sql", "Select x FROM t where s = 'select' -- end"),
+            [
+                ("Select", Kind::Keyword),
+                ("FROM", Kind::Keyword),
+                ("where", Kind::Keyword),
+                ("'select'", Kind::Str),
+                ("-- end", Kind::Comment),
+            ]
+        );
+        assert_eq!(kinds("a.rs", "Let"), []);
     }
 
     #[test]
