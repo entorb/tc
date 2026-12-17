@@ -20,6 +20,8 @@ enum Action {
     Key(KeyCode, KeyModifiers),
     /// Click on the path title: edit it in place.
     EditPath,
+    /// Mouse drag of files starts on the entry.
+    DragStart(usize),
 }
 
 pub(super) fn draw_panel(
@@ -54,7 +56,7 @@ pub(super) fn draw_panel(
                 .id_salt(i)
                 .striped(true)
                 .auto_shrink([false, false])
-                .sense(Sense::CLICK)
+                .sense(Sense::CLICK | Sense::DRAG)
                 .animate_scrolling(false)
                 .min_scrolled_height(height)
                 .max_scroll_height(height)
@@ -80,6 +82,7 @@ pub(super) fn draw_panel(
             ui.add(Label::new(RichText::new(panel_info(app, i)).color(MUTED)).truncate());
         });
     app.page = rows;
+    look.panels[i] = Some(frame.response.rect);
     // a click anywhere in the panel (empty rows, title, status) activates it
     if action.is_none()
         && ui.input(|inp| inp.pointer.primary_pressed())
@@ -95,6 +98,7 @@ pub(super) fn draw_panel(
         Some(Action::Tab(k)) => app.select_tab(i, k),
         Some(Action::CloseTab(k)) => app.close_tab(i, k),
         Some(Action::EditPath) => app.path_edit_open(i),
+        Some(Action::DragStart(idx)) => app.drag_start(i, idx),
         Some(Action::Key(code, mods)) => {
             app.focus_panel(i);
             if app.active == i && matches!(app.mode, Mode::Normal) {
@@ -254,7 +258,9 @@ fn entry_row(
         cell(ui, false, |ui| ui.label(RichText::new(date).color(MUTED)));
     });
     let r = row.response();
-    if r.double_clicked() {
+    if r.drag_started() {
+        *action = Some(Action::DragStart(idx));
+    } else if r.double_clicked() {
         *action = Some(Action::Click(idx, KeyModifiers::NONE, true));
     } else if r.clicked() {
         *action = Some(Action::Click(idx, mods, false));

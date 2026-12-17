@@ -4,6 +4,7 @@ use eframe::egui::{self, Color32, Context, FontFamily, FontId, Id, Modal, Ui};
 use tc_gui::app::{App, Mode};
 mod viewer;
 use self::viewer::{draw_editor, draw_view};
+mod drag;
 mod panel;
 #[cfg(test)]
 mod sim;
@@ -70,6 +71,8 @@ fn modal(id: &str) -> Modal {
 #[derive(Default)]
 pub struct Look {
     cursor: [Option<usize>; 2],
+    /// Last drawn panel frames, to find the drop target.
+    panels: [Option<egui::Rect>; 2],
 }
 
 pub fn draw(ui: &mut Ui, app: &mut App, look: &mut Look) {
@@ -109,6 +112,7 @@ pub fn draw(ui: &mut Ui, app: &mut App, look: &mut Look) {
                     draw_panel(c, app, look, i, today);
                 }
             });
+            drag::drag_and_drop(ui, app, look);
         });
         // only now: the panels still saw the menu, so the closing click does nothing else
         if close_menu {

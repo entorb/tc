@@ -303,9 +303,32 @@ fn conflict(
     }
 }
 
+/// (source, target) pairs: into `dest` for several sources or a `text` ending in a separator,
+/// else `dest` is the new name.
+pub(super) fn transfer_jobs(
+    targets: &[PathBuf],
+    dest: &Path,
+    text: &str,
+) -> Vec<(PathBuf, PathBuf)> {
+    let into_dir = targets.len() > 1 || text.ends_with(['/', std::path::MAIN_SEPARATOR]);
+    targets
+        .iter()
+        .map(|src| match src.file_name() {
+            Some(name) if into_dir => (src.clone(), dest.join(name)),
+            _ => (src.clone(), dest.to_owned()),
+        })
+        .collect()
+}
+
 impl App {
     /// Archives are only a source: nothing is written into them, nothing is removed from them.
     pub(super) fn confirm(&mut self, op: Op) {
+        let targets = self.panels[self.active].targets();
+        self.confirm_with(op, targets);
+    }
+
+    /// [`App::confirm`] for the given paths of the active panel.
+    pub(super) fn confirm_with(&mut self, op: Op, targets: Vec<PathBuf>) {
         let in_archive = |i: usize| self.panels[i].archive().is_some();
         if (in_archive(self.active) && op != Op::Copy)
             || (in_archive(1 - self.active) && !matches!(op, Op::Delete | Op::Wipe))
@@ -313,7 +336,6 @@ impl App {
             self.mode = Mode::Message(READ_ONLY.into());
             return;
         }
-        let targets = self.panels[self.active].targets();
         match targets.as_slice() {
             [] => {}
             _ if op == Op::Delete => {
@@ -386,15 +408,8 @@ impl App {
         } else {
             active
         };
-        let (dst_side, dest) = (to.side(), to.path().join(text));
-        let into_dir = targets.len() > 1 || text.ends_with(['/', std::path::MAIN_SEPARATOR]);
-        let jobs: Vec<(PathBuf, PathBuf)> = targets
-            .iter()
-            .map(|src| match src.file_name() {
-                Some(name) if into_dir => (src.clone(), dest.join(name)),
-                _ => (src.clone(), dest.clone()),
-            })
-            .collect();
+        let dst_side = to.side();
+        let jobs = transfer_jobs(targets, &to.path().join(text), text);
         let arch = active.archive().cloned();
         // archive entries are extracted to local temp files first
         let src_side = if arch.is_some() {

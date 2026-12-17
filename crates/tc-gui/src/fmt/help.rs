@@ -81,6 +81,11 @@ Middle click    open the directory in a new tab
 Right click     menu: view, edit, copy, move, rename, delete,
                 clipboard, same extension, properties, terminal
 Double click    open directory / archive, view file
+Drag entry      to the other panel: copy dialog (Shift held at
+                the drop: move); a selected entry drags the
+                selection
+Drop from OS    files dropped from a file manager: copy dialog
+                into the panel under the pointer
 Click title     sort by name / ext / size / date (again: reverse)
 Click F-bar     run the key shown on the label
 Click menu bar  open the F9 menu

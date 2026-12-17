@@ -267,19 +267,31 @@ fn text_mouse(ui: &Ui, r: &Response, c: Vec2) -> Option<TextMouse> {
 fn text_menu(r: &Response, app: &mut App, editor: bool) {
     let ctrl = |c| KeyEvent::new(KeyCode::Char(c), KeyModifiers::CONTROL);
     r.context_menu(|ui| {
-        if ui.button("Copy        Ctrl+C").clicked() {
+        if ui
+            .button(RichText::new("Copy        Ctrl+C").monospace())
+            .clicked()
+        {
             app.on_key(ctrl('c'));
         }
-        if editor && ui.button("Cut         Ctrl+X").clicked() {
+        if editor
+            && ui
+                .button(RichText::new("Cut         Ctrl+X").monospace())
+                .clicked()
+        {
             app.on_key(ctrl('x'));
         }
         if editor
-            && ui.button("Paste       Ctrl+V").clicked()
+            && ui
+                .button(RichText::new("Paste       Ctrl+V").monospace())
+                .clicked()
             && let Some(text) = crate::system_text()
         {
             app.on_paste(text);
         }
-        if ui.button("Select all  Ctrl+A").clicked() {
+        if ui
+            .button(RichText::new("Select all  Ctrl+A").monospace())
+            .clicked()
+        {
             if editor {
                 app.on_key(ctrl('a'));
             } else {

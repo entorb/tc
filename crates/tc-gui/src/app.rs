@@ -24,6 +24,7 @@ mod compare;
 mod config;
 mod conn_form;
 mod connect;
+mod drag;
 mod editor;
 mod help;
 mod jobs;
@@ -293,6 +294,10 @@ pub struct App {
     pub view_sel: Option<((usize, usize), (usize, usize))>,
     /// Viewer rows last drawn (starts a line, text), for copying the selection.
     pub view_rows: Vec<(bool, String)>,
+    /// Mouse drag of files out of panel `.0` in progress.
+    pub drag: Option<(usize, Vec<PathBuf>)>,
+    /// The open copy dialog is for files dropped from outside tc into panel `n`: local sources.
+    drop_dest: Option<usize>,
     /// Bookmarked directories and the file they are saved to (none: not persisted).
     pub hotlist: Vec<hotlist::Bookmark>,
     /// `/` filter of the open bookmark or connection list.
@@ -382,6 +387,8 @@ impl App {
             view_numbers: false,
             view_sel: None,
             view_rows: Vec::new(),
+            drag: None,
+            drop_dest: None,
             hotlist: Vec::new(),
             list_filter: Filter::default(),
             hotlist_file: None,
@@ -477,6 +484,9 @@ impl App {
             Mode::Settings(form) => self.settings_key(key, form),
             Mode::Props(form) => self.props_key(key, form),
             Mode::Transfer(op, targets, mut text) => match key.code {
+                KeyCode::Enter | KeyCode::Esc if self.drop_dest.is_some() => {
+                    self.drop_key(key.code, &targets, &text.text);
+                }
                 KeyCode::Enter if matches!(op, Op::Pack | Op::Unpack) => {
                     self.pack_run(op, targets, &text.text)
                 }
