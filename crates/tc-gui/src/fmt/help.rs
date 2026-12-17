@@ -20,7 +20,8 @@ Ctrl+P          PROCESSES (like btop / task manager), of the
 
 == Navigation ==
 Tab             switch panel
-Enter           open directory, archive or file
+Enter           open directory, archive or file (default app;
+                .log .csv .tsv .db .sqlite .sqlite3: tc's viewer)
 Backspace       parent directory
 Left            parent directory
 Right           open directory or archive

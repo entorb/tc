@@ -243,6 +243,14 @@ pub fn terminal_command(dir: &Path) -> Option<Command> {
     Some(c)
 }
 
+/// Logs, CSV / TSV and SQLite files: Enter opens tc's own viewer, not the default application.
+pub fn views_internally(path: &Path) -> bool {
+    const EXT: &[&str] = &["log", "csv", "tsv", "db", "sqlite", "sqlite3"];
+    path.extension()
+        .and_then(std::ffi::OsStr::to_str)
+        .is_some_and(|e| EXT.iter().any(|x| e.eq_ignore_ascii_case(x)))
+}
+
 /// Media and office files: F3/F4 hand them to the desktop's default application, not the text viewer.
 pub fn opens_externally(path: &Path) -> bool {
     const EXT: &[&str] = &[
@@ -394,11 +402,15 @@ mod tests {
     }
 
     #[test]
-    fn media_and_office_open_externally() {
+    fn open_externally_or_internally_by_extension() {
         assert!(opens_externally(Path::new("a/Song.MP3")));
         assert!(opens_externally(Path::new("sheet.xlsx")));
         assert!(!opens_externally(Path::new("notes.txt")));
         assert!(!opens_externally(Path::new("noext")));
+        assert!(views_internally(Path::new("a/app.LOG")));
+        assert!(views_internally(Path::new("x.sqlite3")));
+        assert!(!views_internally(Path::new("notes.txt")));
+        assert!(!views_internally(Path::new("log")));
     }
 
     #[test]

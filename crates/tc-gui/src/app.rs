@@ -656,11 +656,7 @@ impl App {
             KeyCode::Null if ctrl || alt || shift => self.keyless_entry(key.modifiers),
             KeyCode::F(6) if shift => self.rename(),
             KeyCode::Enter if alt => self.props_open(),
-            KeyCode::Enter if self.default_open().is_some() => {
-                if let Some(path) = self.default_open() {
-                    self.open_default(path);
-                }
-            }
+            KeyCode::Enter if self.default_open().is_some() => self.enter_file(),
             KeyCode::F(n @ 1..=2) if alt => {
                 self.mode = Mode::Drives(hotlist::mounts(), 0, usize::from(n == 2));
             }
