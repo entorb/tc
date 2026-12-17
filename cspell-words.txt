@@ -37,6 +37,7 @@ deque
 devbox
 distroless
 doublecmd
+dragout
 editorx
 eexist
 eframe
@@ -44,6 +45,7 @@ egui
 eilseq
 eisdir
 eloop
+emerg
 enotdir
 entorb
 epaint
@@ -52,6 +54,7 @@ errorlevel
 esac
 etime
 etxtbsy
+executescript
 fclonefileat
 fffd
 fifos
@@ -62,7 +65,10 @@ fokus
 frecency
 getconf
 gitignoreed
+glog
 harmonisations
+hexdigit
+hikari
 hkcu
 hostclip
 hostport
@@ -74,14 +80,18 @@ icondirentry
 keepalive
 keysym
 keysyms
+klog
 konsole
 krusader
 kthread
 lchown
 libgl
 libxkbcommon
+linewrapped
 llvmpipe
 loadavg
+logcat
+loglevel
 lzma
 memchr
 misaligns
@@ -104,6 +114,7 @@ noch
 noclobber
 nodate
 noext
+nohup
 noreplace
 nosonar
 nsurl
@@ -145,6 +156,7 @@ ropey
 rposition
 rsplit
 rundll
+rusqlite
 rusr
 russh
 rustix
@@ -155,6 +167,8 @@ rwxr
 rwxrwxrwt
 satz
 scollbar
+selec
+seps
 setgid
 setuid
 shimgvw
@@ -172,6 +186,7 @@ subdirs
 suppaftp
 syscalls
 sysinfo
+syslogd
 thiserror
 tmeta
 torben

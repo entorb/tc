@@ -39,6 +39,7 @@ Adding features of
 - Filter by `/` or `CTRL+S`
 - Quick search by typing
 - Select by `SHIFT`, mouse, glob mask, or all `CTRL+A`
+- Drag and drop: panel to panel (copy, `SHIFT` move), from the file manager into a panel; out of tc on Windows and macOS
 - History `ALT+DOWN`, bookmarks `CTRL+D`, popular directories `CTRL+Z`
 - Branch view `CTRL+B`: all files below the directory as one flat list (local only)
 - Sync browsing `CTRL+K`: enter same sub dir in different panels
@@ -112,10 +113,17 @@ Adding features of
 ### Viewer `F3` and Editor `F4`
 
 ![Editor](screenshots/editor.png)
+![Log viewer](screenshots/log.png)
 
 - Viewer `F3`: stream supports huge files: search, go to line, hex view (`h`), encodings
 - Editor `F4` (new file `Shift+F3`): syntax colors for common languages, minor format on save
+- `Enter` on `.log`, `.csv`, `.tsv` opens the viewer too (other files: default application)
+- Viewer and Editor: CSV/TSV column colors, separator guessed (click `sep` to change); log colors (time, level, service) for common formats (log4j, syslog, access, JSON lines, glog, W3C, ...); guesses per line, quotes line-local
 - External editor `Shift+F4`: VS Code by default
+- Mouse: drag, double click (word), triple click (line), right-click menu, middle-click paste (Linux)
+- SQLite viewer `F3` / `Enter` (`.db`, `.sqlite`, `.sqlite3`): read-only browser: tables, views, rows page by page, schema, own SQL, filter, sort, copy, CSV export; locked files open as a snapshot; no editing, no encrypted databases
+
+![SQLite viewer](screenshots/sqlite.png)
 
 ### Inline help `F1`
 
