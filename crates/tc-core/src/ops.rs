@@ -250,7 +250,7 @@ fn place(src: &Path, target: &Path, mv: bool, ctx: &mut Ctx) -> Result<()> {
 }
 
 /// Open a file for reading; sockets, pipes and devices are refused (opening a FIFO blocks forever).
-pub(crate) fn open_regular(path: &Path) -> io::Result<fs::File> {
+pub fn open_regular(path: &Path) -> io::Result<fs::File> {
     if fs::metadata(path).is_ok_and(|m| copy::is_special(&m)) {
         let msg = "socket, pipe or device: no file content to read";
         return Err(io::Error::new(io::ErrorKind::InvalidInput, msg));
@@ -308,7 +308,7 @@ fn replace(src: &Path, target: &Path, mv: bool, p: &Progress) -> Result<()> {
 
 /// Rename onto an existing `target`. Windows refuses to replace a read-only file: its flag is
 /// lifted for the rename (the user confirmed the overwrite) and restored on failure.
-pub(crate) fn rename_over(from: &Path, target: &Path) -> io::Result<()> {
+pub fn rename_over(from: &Path, target: &Path) -> io::Result<()> {
     let renamed = fs::rename(from, target);
     #[cfg(windows)]
     if renamed

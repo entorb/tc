@@ -9,7 +9,7 @@ use std::sync::mpsc::{self, TryRecvError};
 use std::thread;
 use std::time::Instant;
 use tc_core::archive::Archive;
-use tc_core::{Error, hotlist, ops, view::Viewer};
+use tc_core::{Error, hotlist, ops};
 
 impl App {
     /// Measure free space in a thread when a panel shows another local directory (a hung mount
@@ -191,7 +191,7 @@ impl App {
             return self.sync_tick();
         }
         self.dir_job_tick();
-        if self.view_tmp.is_some() && !matches!(self.mode, Mode::View { .. }) {
+        if self.view_tmp.is_some() && !matches!(self.mode, Mode::View { .. } | Mode::Db(_)) {
             self.view_tmp = None;
         }
         // Dir Size comes back right after the editor closes, so it ends the remote edit too
@@ -203,6 +203,9 @@ impl App {
         }
         if matches!(self.mode, Mode::ConnPick(_)) {
             return self.conn_pick_tick();
+        }
+        if matches!(self.mode, Mode::Db(_)) {
+            return self.db_tick();
         }
         if let Mode::Found(f) = &mut self.mode {
             f.pump();
@@ -244,16 +247,11 @@ impl App {
             Done::Fetched(_, remote, Err(e)) => {
                 self.mode = Mode::error(format!("{}: {e}", remote.display()))
             }
-            Done::Extracted(Ok((tmp, file))) => match Viewer::open(&file) {
-                Ok(view) => {
-                    self.view_tmp = Some(tmp);
-                    self.mode = Mode::View {
-                        title: path.display().to_string(),
-                        view,
-                    };
-                }
-                Err(e) => self.mode = Mode::error(format!("{}: {e}", path.display())),
-            },
+            Done::Extracted(Ok((tmp, file))) => {
+                // dropped by the next tick unless the viewer or browser opened
+                self.view_tmp = Some(tmp);
+                self.mode = super::tools::db::view_mode(&file, path.display().to_string());
+            }
             Done::Listed(_, Err(Error::Cancelled)) | Done::Extracted(Err(Error::Cancelled)) => {}
             Done::Listed(_, Err(e)) | Done::Extracted(Err(e)) => {
                 self.mode = Mode::error(format!("{}: {e}", path.display()))

@@ -18,11 +18,13 @@ regex = "1.13.1"
 rfd = "0.18.0"
 sentry = { version = "0.49.6", default-features = false, features = ["backtrace", "contexts", "panic", "ureq"] }
 tc-core = { version = "0.1.0", path = "../tc-core" }
+tc-db = { version = "0.1.0", path = "../tc-db" }
 tc-remote = { version = "0.1.0", path = "../tc-remote" }
 tempfile = "3.27.0"
 unicode-width = "0.2"
 
 [dev-dependencies]
+rusqlite = { version = "0.43.0", features = ["bundled"] }
 sentry = { version = "0.49.6", default-features = false, features = ["test"] }
 tc-core = { version = "0.1.0", path = "../tc-core", features = ["mem"] }
 zip = { version = "9.5.1", default-features = false, features = ["deflate-flate2"] }
