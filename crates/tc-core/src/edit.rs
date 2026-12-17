@@ -694,6 +694,15 @@ impl Editor {
         );
     }
 
+    /// Wheel: the window moves by `lines`, the cursor stays inside its `height` lines.
+    pub fn scroll(&mut self, lines: isize, height: usize) {
+        let last = self.line_count() - 1;
+        self.top = self.top.saturating_add_signed(lines).min(last);
+        let bottom = self.top + height.max(1) - 1;
+        let line = self.cursor.0.clamp(self.top, bottom.min(last));
+        self.cursor = (line, self.cursor.1.min(self.line_len(line)));
+    }
+
     pub fn home(&mut self) {
         self.cursor.1 = 0;
     }
@@ -750,6 +759,37 @@ impl Editor {
             ((self.top + row).min(last), self.left + col)
         };
         self.cursor = (line, col.min(self.line_len(line)));
+    }
+
+    /// Double click at a window cell: selects the word (or the run of other chars) there.
+    pub fn select_word_at(&mut self, row: usize, col: usize, width: usize) {
+        self.click(row, col, width, false);
+        let word = |c: char| c.is_alphanumeric() || c == '_';
+        let line = self.cursor.0;
+        let start = self.rope.line_to_char(line);
+        let end = start + self.line_len(line);
+        let i = self.idx();
+        // the class of the char under the pointer, or left of it at the line end
+        let Some(at) = (i < end).then_some(i).or((i > start).then(|| i - 1)) else {
+            return;
+        };
+        let class = word(self.rope.char(at));
+        let same = |k: usize| word(self.rope.char(k)) == class;
+        let (mut a, mut b) = (at, at + 1);
+        while a > start && same(a - 1) {
+            a -= 1;
+        }
+        while b < end && same(b) {
+            b += 1;
+        }
+        self.sel = Some(a);
+        self.goto_idx(b);
+    }
+
+    /// Triple click at a window cell: selects that line.
+    pub fn select_line_at(&mut self, row: usize, col: usize, width: usize) {
+        self.click(row, col, width, false);
+        self.select_line();
     }
 
     /// Visible rows from `top` as (line, first column, text); a line is cut at `left`, or wrapped
@@ -1067,6 +1107,34 @@ mod tests {
         e.goto_idx(usize::MAX);
         e.scroll_to_cursor(2, 3);
         assert_eq!((e.top, e.cursor_cell(3)), (1, (0, 2)));
+    }
+
+    #[test]
+    fn wheel_scrolls_window_cursor_stays_inside() {
+        let (_d, mut e) = editor("a\nbb\nc\nd\ne\nf");
+        e.cursor = (0, 1);
+        e.scroll(3, 2);
+        assert_eq!((e.top, e.cursor), (3, (3, 1)));
+        e.scroll(9, 2); // clamped to the last line
+        assert_eq!((e.top, e.cursor), (5, (5, 1)));
+        e.cursor = (5, 0);
+        e.scroll(-4, 2); // cursor pulled up to the window's bottom line, column clamped
+        assert_eq!((e.top, e.cursor), (1, (2, 0)));
+        e.scroll(-9, 3);
+        assert_eq!((e.top, e.cursor), (0, (2, 0)));
+    }
+
+    #[test]
+    fn double_and_triple_click_select() {
+        let (_d, mut e) = editor("foo_1 + bar\nx");
+        e.select_word_at(0, 2, 20);
+        assert_eq!(e.copy().as_deref(), Some("foo_1"));
+        e.select_word_at(0, 6, 20); // the run of other chars " + "
+        assert_eq!(e.copy().as_deref(), Some(" + "));
+        e.select_word_at(0, 30, 20); // past the line end: the last word
+        assert_eq!(e.copy().as_deref(), Some("bar"));
+        e.select_line_at(0, 3, 20);
+        assert_eq!(e.copy().as_deref(), Some("foo_1 + bar\n"));
     }
 
     #[test]

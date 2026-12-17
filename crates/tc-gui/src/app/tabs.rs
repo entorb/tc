@@ -156,7 +156,8 @@ impl App {
         }
     }
 
-    /// Wheel / touchpad scroll by `lines` in viewer, editor and process list (editor: moves the cursor, the window follows).
+    /// Wheel / touchpad scroll by `lines` in viewer, editor and process list (editor: the window
+    /// moves, the cursor stays inside it).
     pub fn on_wheel(&mut self, lines: isize) {
         if self.input.is_some() {
             return;
@@ -171,7 +172,7 @@ impl App {
             Mode::Edit {
                 editor,
                 error: None,
-            } => editor.move_v(lines),
+            } => editor.scroll(lines, self.page),
             Mode::MultiRename(f) => f.scroll_preview(lines),
             Mode::Top(p) if p.idle() => {
                 let last = p.rows.len().saturating_sub(1);
@@ -187,15 +188,33 @@ impl App {
 
     /// Press (or drag, `extend`) on the editor text at `row`, `col` of a `width` columns wide text area.
     pub fn editor_click(&mut self, row: usize, col: usize, width: usize, extend: bool) {
-        if self.input.is_none()
-            && self.search_form.is_none()
-            && self.replacing.is_none()
-            && let Mode::Edit {
+        if let Some(editor) = self.mouse_editor() {
+            editor.click(row, col, width, extend);
+        }
+    }
+
+    /// Double click (`line` false: the word) or triple click (the line) on the editor text.
+    pub fn editor_select_at(&mut self, row: usize, col: usize, width: usize, line: bool) {
+        if let Some(editor) = self.mouse_editor() {
+            if line {
+                editor.select_line_at(row, col, width);
+            } else {
+                editor.select_word_at(row, col, width);
+            }
+        }
+    }
+
+    /// The editor, when no prompt or search form takes the mouse.
+    fn mouse_editor(&mut self) -> Option<&mut tc_core::edit::Editor> {
+        if self.input.is_some() || self.search_form.is_some() || self.replacing.is_some() {
+            return None;
+        }
+        match &mut self.mode {
+            Mode::Edit {
                 editor,
                 error: None,
-            } = &mut self.mode
-        {
-            editor.click(row, col, width, extend);
+            } => Some(editor),
+            _ => None,
         }
     }
 

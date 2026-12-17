@@ -1,6 +1,7 @@
 use std::path::Path;
 
 use super::{ACCENT, MARK, MUTED, SELECT_BG, TEXT, mono};
+use crate::primary;
 use eframe::egui::{
     self, Color32, Response, RichText, Sense, Stroke, TextFormat, TextStyle, Ui, Vec2,
     text::LayoutJob, vec2,
@@ -8,6 +9,7 @@ use eframe::egui::{
 use tc_core::syntax::{self, Kind};
 use tc_gui::app::{App, Mode};
 use tc_gui::fmt::{self, Mark, editor_info};
+use tc_gui::{KeyCode, KeyEvent, KeyModifiers};
 /// Monospace cell size.
 pub(super) fn cell(ui: &Ui) -> Vec2 {
     ui.painter().layout_no_wrap("M".into(), mono(), TEXT).size()
@@ -124,11 +126,18 @@ pub(super) fn draw_view(ui: &mut Ui, app: &mut App) {
         }
     }
     ui.label(RichText::new(&app.note).color(MUTED));
-    if let Some((row, col, extend)) = editor_mouse(ui, &r, c)
-        && row < rows
-    {
-        app.view_select(row, col.saturating_sub(gutter), extend);
+    match text_mouse(ui, &r, c) {
+        Some(TextMouse::Press(row, col, extend)) if row < rows => {
+            app.view_select(row, col.saturating_sub(gutter), extend);
+        }
+        Some(TextMouse::Word(row, col)) => app.view_select_word(row, col.saturating_sub(gutter)),
+        Some(TextMouse::Line(row, _)) => app.view_select_line(row),
+        _ => {}
     }
+    if r.drag_stopped() || r.double_clicked() || r.triple_clicked() {
+        primary::set(app.view_text());
+    }
+    text_menu(&r, app, false);
 }
 
 pub(super) fn draw_editor(ui: &mut Ui, app: &mut App) {
@@ -191,25 +200,91 @@ pub(super) fn draw_editor(ui: &mut Ui, app: &mut App) {
     }
     ui.label(RichText::new(editor_info(editor, &note)).color(MUTED));
     app.page = rows;
-    if let Some((row, col, extend)) = editor_mouse(ui, &r, c)
-        && row < rows
-        && let Some(col) = col.checked_sub(gutter).filter(|&x| x < width)
-    {
-        app.editor_click(row, col, width, extend);
+    let cell_of = |row: usize, col: usize| {
+        let col = col.checked_sub(gutter).filter(|&x| x < width);
+        col.filter(|_| row < rows).map(|col| (row, col))
+    };
+    match text_mouse(ui, &r, c) {
+        Some(TextMouse::Press(row, col, extend)) => {
+            if let Some((row, col)) = cell_of(row, col) {
+                app.editor_click(row, col, width, extend);
+            }
+        }
+        Some(TextMouse::Word(row, col) | TextMouse::Line(row, col)) => {
+            if let Some((row, col)) = cell_of(row, col) {
+                app.editor_select_at(row, col, width, r.triple_clicked());
+            }
+        }
+        Some(TextMouse::Middle(row, col)) => {
+            if let (Some((row, col)), Some(text)) = (cell_of(row, col), primary::get()) {
+                app.editor_click(row, col, width, false);
+                app.on_paste(text);
+            }
+        }
+        None => {}
     }
+    if (r.drag_stopped() || r.double_clicked() || r.triple_clicked())
+        && let Some(editor) = app.mode.editor_mut()
+    {
+        primary::set(editor.copy());
+    }
+    text_menu(&r, app, true);
 }
 
-/// Press or drag on the editor text: cell row and column (gutter included), and whether it extends the selection.
-fn editor_mouse(ui: &Ui, r: &Response, c: Vec2) -> Option<(usize, usize, bool)> {
+/// A mouse gesture on the viewer or editor text at a cell (row, column, gutter included).
+enum TextMouse {
+    /// Press, or drag (extends the selection, as does Shift+press).
+    Press(usize, usize, bool),
+    Word(usize, usize),
+    Line(usize, usize),
+    Middle(usize, usize),
+}
+
+fn text_mouse(ui: &Ui, r: &Response, c: Vec2) -> Option<TextMouse> {
     let pressed = r.hovered() && ui.input(|i| i.pointer.primary_pressed());
-    if !pressed && !r.dragged() {
+    let (double, triple, middle) = (r.double_clicked(), r.triple_clicked(), r.middle_clicked());
+    if !pressed && !r.dragged() && !double && !triple && !middle {
         return None;
     }
     let pos = r.interact_pointer_pos().or(r.hover_pos())? - r.rect.min;
-    let extend = !pressed || ui.input(|i| i.modifiers.shift);
-    Some((
+    let (row, col) = (
         (pos.y / c.y).max(0.0) as usize,
         (pos.x / c.x).max(0.0) as usize,
-        extend,
-    ))
+    );
+    Some(if triple {
+        TextMouse::Line(row, col)
+    } else if double {
+        TextMouse::Word(row, col)
+    } else if middle {
+        TextMouse::Middle(row, col)
+    } else {
+        let extend = !pressed || ui.input(|i| i.modifiers.shift);
+        TextMouse::Press(row, col, extend)
+    })
+}
+
+/// Right-click menu on the viewer or editor text; Cut and Paste in the editor only.
+fn text_menu(r: &Response, app: &mut App, editor: bool) {
+    let ctrl = |c| KeyEvent::new(KeyCode::Char(c), KeyModifiers::CONTROL);
+    r.context_menu(|ui| {
+        if ui.button("Copy        Ctrl+C").clicked() {
+            app.on_key(ctrl('c'));
+        }
+        if editor && ui.button("Cut         Ctrl+X").clicked() {
+            app.on_key(ctrl('x'));
+        }
+        if editor
+            && ui.button("Paste       Ctrl+V").clicked()
+            && let Some(text) = crate::system_text()
+        {
+            app.on_paste(text);
+        }
+        if ui.button("Select all  Ctrl+A").clicked() {
+            if editor {
+                app.on_key(ctrl('a'));
+            } else {
+                app.view_select_all();
+            }
+        }
+    });
 }

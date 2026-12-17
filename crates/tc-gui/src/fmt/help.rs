@@ -644,6 +644,8 @@ w / Alt+W       wrap long lines
 l / Alt+L       line numbers
 Mouse drag      select shown text (Shift+click extends); keys
                 and scrolling drop it
+Double click    select the word; triple click: the line
+Right click     menu: copy, select all (shown text)
 Ctrl+C          copy the selection (Ctrl+Insert); only what is on
                 screen, long lines up to the window edge
 F4              edit this file at the top line (local files)
@@ -676,8 +678,11 @@ Ctrl+Left       word left (also Alt+Left: Mac Option+Left)
 Ctrl+Right      word right (also Alt+Right)
 Ctrl+Home/End   start / end of file
 Ctrl+G          go to line
-Mouse wheel     scroll
+Mouse wheel     scroll the view, the cursor stays inside it
 Mouse           click, drag, Shift+click select
+Double click    select the word; triple click: the line
+Right click     menu: copy, cut, paste, select all
+Middle click    paste the mouse selection (Linux primary selection)
 
 == Search ==
 F3 / F7 Ctrl+F  search and replace dialog (Tab / Up / Down

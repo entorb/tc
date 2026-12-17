@@ -5,6 +5,7 @@ mod crash;
 mod draw;
 mod icon;
 mod keys;
+mod primary;
 
 use std::fs::File;
 use std::io::Write;
