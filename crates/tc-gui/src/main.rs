@@ -167,8 +167,19 @@ impl Gui {
         // macOS layouts type `[`, `@`, `|` with Option: keep that text, drop the Alt+key
         let field = draw::field_active(ctx);
         let typed = cfg!(target_os = "macos") && alt && keys::option_typed(&events);
+        // Esc on an open right-click menu only closes the menu (egui does that), not the viewer / editor
+        let menu = egui::Popup::is_any_open(ctx);
         for ev in &events {
-            if typed && keys::is_alt_char(ev) {
+            if (typed && keys::is_alt_char(ev))
+                || (menu
+                    && matches!(
+                        ev,
+                        egui::Event::Key {
+                            key: egui::Key::Escape,
+                            ..
+                        }
+                    ))
+            {
                 continue;
             }
             // an inline editor with the keyboard takes typing, Enter, Ctrl+Z and paste itself
