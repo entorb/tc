@@ -13,6 +13,18 @@ impl App {
         self.current_file().filter(|p| Format::detect(p).is_none())
     }
 
+    /// Enter on a file: tc's viewer for logs, CSV / TSV and SQLite, else the default application.
+    pub(super) fn enter_file(&mut self) {
+        let Some(path) = self.default_open() else {
+            return;
+        };
+        if cmdline::views_internally(&path) {
+            self.open_viewer(path);
+        } else {
+            self.open_default(path);
+        }
+    }
+
     /// Start the default application detached; `xdg-open` and friends return at once.
     pub(super) fn open_default(&mut self, path: PathBuf) {
         let cwd = path.parent().filter(|d| !d.as_os_str().is_empty());

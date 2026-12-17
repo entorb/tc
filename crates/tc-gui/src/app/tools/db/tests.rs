@@ -232,3 +232,28 @@ fn damaged_database_says_so() {
     app.open_viewer(p);
     assert!(matches!(&app.mode, Mode::Message(m) if m.contains("bad.db")));
 }
+
+#[test]
+fn enter_opens_logs_tables_and_databases_in_tc() {
+    let d = tempfile::tempdir().unwrap();
+    fixture(d.path());
+    for name in ["a.log", "b.CSV", "c.tsv"] {
+        std::fs::write(d.path().join(name), "x,y\n").unwrap();
+    }
+    let mut app = two_panels(d.path(), d.path());
+    for (name, db) in [
+        ("a.log", false),
+        ("b.CSV", false),
+        ("c.tsv", false),
+        ("x.sqlite", true),
+    ] {
+        assert!(app.panels[0].focus(std::ffi::OsStr::new(name)), "{name}");
+        key(&mut app, KeyCode::Enter);
+        assert_eq!(matches!(app.mode, Mode::Db(_)), db, "{name}");
+        assert!(
+            matches!(app.mode, Mode::View { .. } | Mode::Db(_)),
+            "{name}"
+        );
+        app.mode = Mode::Normal;
+    }
+}
