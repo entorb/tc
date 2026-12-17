@@ -14,7 +14,16 @@ grep -A2 'global-min-publish-age' .cargo/config.toml &&
 echo "==> Updating Cargo.lock..."
 cargo update
 
-# 2) Sanity check.
+# 2) Major releases past cooldown: 'cargo update' keeps semver ranges, bump these
+#    in crates/*/Cargo.toml by hand, then re-run.
+echo "==> Direct deps with newer incompatible versions:"
+deps=$(sed -n 's/^\([A-Za-z0-9_-]*\) *=.*/\1/p' crates/*/Cargo.toml | sort -u | tr '\n' ' ')
+cargo update --dry-run --verbose 2>&1 |
+  awk -v deps="$deps" 'BEGIN { n = split(deps, a); for (i = 1; i <= n; i++) d[a[i]] = 1 }
+    /available:/ && !/published/ && ($2 in d) { print; found = 1 }
+    END { if (!found) print "   none" }'
+
+# 3) Sanity check.
 echo "==> Building..."
 cargo build
 
