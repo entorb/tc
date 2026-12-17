@@ -40,15 +40,11 @@ pub fn ncdu_cols(st: &Ncdu, n: &Node) -> NcduCols {
     let value = |n: &Node| if st.by_files { n.files } else { n.size };
     let total = value(st.current()).max(1) as f64;
     let slash = if n.is_dir { "/" } else { "" };
-    let share = value(n) as f64 / total;
+    let v: u64 = value(n);
     NcduCols {
         marked: st.is_marked(n),
-        value: if st.by_files {
-            thousands(value(n))
-        } else {
-            human(value(n))
-        },
-        share,
+        value: if st.by_files { thousands(v) } else { human(v) },
+        share: v as f64 / total,
         name: format!("{}{slash}", n.name.to_string_lossy()),
     }
 }
