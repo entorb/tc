@@ -125,6 +125,9 @@ pub(super) fn status_line(ui: &mut Ui, app: &App) {
         (Mode::Sync(s), _) => {
             ui.label(RichText::new(sync_footer(s)).color(MUTED));
         }
+        (Mode::Db(v), _) => {
+            ui.label(RichText::new(fmt::db_status(v)).color(MUTED));
+        }
         (Mode::Cmd(l), Some(st)) => prompt(ui, &format!("{}> ", st.path().display()), l),
         _ => {}
     }

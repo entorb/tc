@@ -57,6 +57,7 @@ pub use panel_filter::FilterForm;
 pub use props::PropsForm;
 pub use report::report;
 use report::reported;
+pub use tools::db::{DbView, Grid, TextView};
 pub use tools::find::{FindForm, Found, FoundSort};
 pub use tools::ncdu::Ncdu;
 pub use tools::rename::RenameForm;
@@ -146,6 +147,8 @@ pub enum Mode {
         title: String,
         view: Viewer,
     },
+    /// F3 on a SQLite file: read-only browser.
+    Db(Box<DbView>),
     Edit {
         editor: Editor,
         error: Option<String>,
@@ -434,13 +437,16 @@ impl App {
             Mode::Work(_) | Mode::Xfer(_) | Mode::Connecting(_) => true,
             Mode::ConnPick(p) => p.rows.is_none(),
             Mode::Found(f) if f.running => true,
+            Mode::Db(v) if v.working() => true,
             Mode::Sync(s) if s.comparing() => true,
             Mode::Ncdu(s) if s.scanning() || s.deleting.is_some() => true,
             Mode::Top(p) if p.kill.is_some() => true,
             // snapshots are seconds apart
             Mode::Top(p) => return p.next_sample(),
             // finished tool screens change on input only and are not watched for disk changes
-            Mode::Ncdu(_) | Mode::Found(_) | Mode::Sync(_) => return Duration::from_secs(60),
+            Mode::Ncdu(_) | Mode::Found(_) | Mode::Sync(_) | Mode::Db(_) => {
+                return Duration::from_secs(60);
+            }
             _ => false,
         };
         if working || self.dir_job.is_some() || panels.any(|p| p.loading().is_some()) {
@@ -524,6 +530,7 @@ impl App {
             Mode::Drives(rows, sel, panel) => self.drives_key(key.code, rows, sel, panel),
             Mode::DirHistory(rows, sel) => self.dir_history_key(key.code, rows, sel),
             Mode::Found(f) => self.found_key(key, f),
+            Mode::Db(v) => self.db_key(key, v),
             Mode::FindForm(form) => self.find_form_key(key, form),
             Mode::MultiRename(form) => self.multi_rename_key(key, form),
             Mode::Sync(s) => self.sync_key(key, s),

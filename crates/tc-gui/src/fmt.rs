@@ -1,5 +1,6 @@
 //! Frontend-neutral text: help, sizes, dates, progress.
 
+mod db;
 mod help;
 mod ncdu;
 mod top;
@@ -22,10 +23,11 @@ use crate::app::{
 };
 use tc_core::sync::{Item, Status};
 
+pub use db::{db_cell, db_heading, db_note, db_object_row, db_status};
 pub use help::{
-    HELP_CONFLICT, HELP_EDIT, HELP_FIND_FORM, HELP_FOUND, HELP_LISTS, HELP_MAIN, HELP_NCDU,
-    HELP_PROPS, HELP_RENAME, HELP_SEARCH, HELP_SETTINGS, HELP_SYNC, HELP_TOP, HELP_VIEW, HelpLine,
-    help, help_filter, help_line, key_help,
+    HELP_CONFLICT, HELP_DB, HELP_EDIT, HELP_FIND_FORM, HELP_FOUND, HELP_LISTS, HELP_MAIN,
+    HELP_NCDU, HELP_PROPS, HELP_RENAME, HELP_SEARCH, HELP_SETTINGS, HELP_SYNC, HELP_TOP, HELP_VIEW,
+    HelpLine, help, help_filter, help_line, key_help,
 };
 pub use ncdu::{
     NCDU_FILTER_INFO, NcduCols, kind_rgb, ncdu_cols, ncdu_footer, ncdu_info, ncdu_progress,

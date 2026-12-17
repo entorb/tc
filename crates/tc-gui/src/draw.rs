@@ -2,7 +2,9 @@
 
 use eframe::egui::{self, Color32, Context, FontFamily, FontId, Id, Modal, Ui};
 use tc_gui::app::{App, Mode};
+mod db;
 mod viewer;
+use self::db::draw_db;
 use self::viewer::{draw_editor, draw_view};
 mod drag;
 mod panel;
@@ -92,6 +94,7 @@ pub fn draw(ui: &mut Ui, app: &mut App, look: &mut Look) {
         }
         egui::CentralPanel::default().show(ui, |ui| match &app.mode {
             Mode::Found(_) => draw_found(ui, app),
+            Mode::Db(_) => draw_db(ui, app),
             Mode::Sync(_) => draw_sync(ui, app),
             Mode::Top(_) => draw_top(ui, app),
             Mode::MultiRename(_) => draw_multi_rename(ui, app),

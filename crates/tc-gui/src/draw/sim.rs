@@ -142,14 +142,23 @@ fn text_rect(ctx: &egui::Context, app: &mut App, look: &mut Look, want: &str) ->
     };
     let mut out = ctx.run_ui(input, |ui| draw(ui, app, look));
     out.textures_delta.clear();
-    out.shapes
-        .into_iter()
-        .find_map(|c| match c.shape {
-            egui::Shape::Text(t) if t.galley.text().starts_with(want) => {
+    // an exact text first: `t` would else find `table`
+    let found = |exact: bool| {
+        out.shapes.iter().find_map(|c| match &c.shape {
+            egui::Shape::Text(t)
+                if if exact {
+                    t.galley.text() == want
+                } else {
+                    t.galley.text().starts_with(want)
+                } =>
+            {
                 Some(t.galley.rect.translate(t.pos.to_vec2()))
             }
             _ => None,
         })
+    };
+    found(true)
+        .or_else(|| found(false))
         .unwrap_or_else(|| panic!("{want} not painted"))
 }
 
@@ -709,4 +718,65 @@ fn ncdu_scan_filter_popup_takes_text() {
         matches!(&app.mode, Mode::Ncdu(st) if st.draft.as_ref().is_some_and(|d| matches!(&d.rows[0], tc_gui::app::FormRow::Text(_, l) if l.text == "*.log"))),
         "typed mask"
     );
+}
+
+/// Frames until `done` holds (the database worker answers between them).
+fn frames_until(ctx: &egui::Context, app: &mut App, look: &mut Look, done: impl Fn(&App) -> bool) {
+    for _ in 0..500 {
+        if done(app) {
+            return;
+        }
+        frame(ctx, app, look, vec![]);
+        std::thread::sleep(std::time::Duration::from_millis(5));
+    }
+    panic!("database screen did not load");
+}
+
+#[test]
+/// F3 on a SQLite file: object list and rows grid headers and cells sit on one line.
+fn db_browser_tables_share_one_line() {
+    let tmp = tempfile::tempdir().unwrap();
+    let c = rusqlite::Connection::open(tmp.path().join("x.db")).unwrap();
+    c.execute_batch(
+        "CREATE TABLE t(id INTEGER, name TEXT); INSERT INTO t VALUES (7, 'n07'), (8, 'n08');",
+    )
+    .unwrap();
+    drop(c);
+    let open = || Panel::open(tmp.path()).unwrap();
+    let mut app = App::new(open(), open());
+    let (ctx, mut look) = (egui::Context::default(), Look::default());
+    frame(&ctx, &mut app, &mut look, vec![]);
+    for _ in 0..3 {
+        if app.panels[0].current().is_some_and(|e| e.name == "x.db") {
+            break;
+        }
+        frame(
+            &ctx,
+            &mut app,
+            &mut look,
+            vec![press(Key::ArrowDown, Modifiers::NONE)],
+        );
+    }
+    assert!(app.panels[0].current().is_some_and(|e| e.name == "x.db"));
+    frame(
+        &ctx,
+        &mut app,
+        &mut look,
+        vec![press(Key::F3, Modifiers::NONE)],
+    );
+    let counted = |a: &App| matches!(&a.mode, Mode::Db(v) if !v.working() && !v.objects.is_empty());
+    frames_until(&ctx, &mut app, &mut look, counted);
+    assert_one_line(&ctx, &mut app, &mut look, &["Type", "Name", "Rows"]);
+    assert_one_line(&ctx, &mut app, &mut look, &["table", "t", "2"]);
+    frame(
+        &ctx,
+        &mut app,
+        &mut look,
+        vec![press(Key::Enter, Modifiers::NONE)],
+    );
+    let loaded = |a: &App| matches!(&a.mode, Mode::Db(v) if !v.working() && v.grid.as_ref().is_some_and(|g| !g.page.rows.is_empty()));
+    frames_until(&ctx, &mut app, &mut look, loaded);
+    frame(&ctx, &mut app, &mut look, vec![]);
+    assert_one_line(&ctx, &mut app, &mut look, &["id", "name"]);
+    assert_one_line(&ctx, &mut app, &mut look, &["7", "n07"]);
 }

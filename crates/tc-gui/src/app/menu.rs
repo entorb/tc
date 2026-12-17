@@ -34,6 +34,17 @@ pub(super) const EDIT_FOOTER: [(&str, KeyCode, KeyModifiers); 6] = [
     CLOSE,
 ];
 
+/// SQLite browser.
+pub(super) const DB_FOOTER: [(&str, KeyCode, KeyModifiers); 7] = [
+    HELP,
+    f("F2 SQL", 2),
+    f("F3 Schema", 3),
+    f("F5 Export", 5),
+    f("F6 Sort", 6),
+    ("/ Filter", KeyCode::Char('/'), KeyModifiers::NONE),
+    CLOSE,
+];
+
 pub(super) const FOUND_FOOTER: [(&str, KeyCode, KeyModifiers); 7] = [
     HELP,
     f("F3 View", 3),
@@ -364,6 +375,7 @@ impl App {
                 && matches!(
                     self.mode,
                     Mode::Found(_)
+                        | Mode::Db(_)
                         | Mode::FindForm(_)
                         | Mode::MultiRename(_)
                         | Mode::Settings(_)
@@ -405,6 +417,7 @@ impl App {
             || matches!(
                 self.mode,
                 Mode::Found(_)
+                    | Mode::Db(_)
                     | Mode::FindForm(_)
                     | Mode::Sync(_)
                     | Mode::Ncdu(_)
@@ -419,6 +432,7 @@ impl App {
             Mode::View { .. } => &VIEW_FOOTER,
             Mode::Edit { .. } | Mode::AskSave { .. } | Mode::AskExit(_) => &EDIT_FOOTER,
             Mode::Found(_) => &FOUND_FOOTER,
+            Mode::Db(_) => &DB_FOOTER,
             Mode::Sync(_) => &SYNC_FOOTER,
             Mode::FindForm(_) => &FIND_FORM_FOOTER,
             Mode::MultiRename(_) => &RENAME_FOOTER,

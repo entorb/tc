@@ -403,6 +403,41 @@ Ctrl+G          go to the file's directory (local only)
 Esc             stop a running search, then back to the
                 find form (branch view: close)
 q / F10         stop a running search, then close";
+pub const HELP_DB: &str = "\
+== SQLite browser ==
+F3 on a .db, .sqlite or .sqlite3 file with a SQLite header opens
+the database read-only. A locked file opens as a snapshot.
+
+== Tables and views ==
+Up/Down         move cursor
+PgUp/PgDn       page up / down
+Home/End        first / last
+/               filter by name: Enter keeps, Esc clears
+Enter           show the rows (double click too)
+Ctrl+R          read the list again
+
+== Rows ==
+Up/Down         move cursor
+Left/Right      previous / next column
+PgUp/PgDn       page up / down
+Home/End        first / last row
+/               show rows where any column contains the text
+                (Enter keeps, Esc clears)
+F6              sort by the cursor column: up, down, off
+                (click a column title too)
+Enter           show the full value (text or hex)
+Ctrl+C          copy the value
+Ctrl+Shift+C    copy the row (tab-separated)
+Ctrl+R          run the query again
+Esc             back to the tables
+
+== Both ==
+F2              run SQL (read-only: writes fail)
+F3              schema of the table (or the query text)
+F5              export rows as CSV (filter and sort applied);
+                asks before replacing a file
+Esc             stop a running query or export
+q / F10         close";
 pub const HELP_RENAME: &str = "\
 == Tabs ==
 F2 F3 F4 F5 F6 show tab 1 to 5 (Name, Replace,
@@ -789,6 +824,7 @@ pub fn help(mode: &Mode) -> (&'static str, &'static str) {
         Mode::Settings(_) => ("Help: settings", HELP_SETTINGS),
         Mode::Props(_) => ("Help: properties", HELP_PROPS),
         Mode::Found(_) => ("Help: found files", HELP_FOUND),
+        Mode::Db(_) => ("Help: SQLite browser", HELP_DB),
         Mode::MultiRename(_) => ("Help: multi-rename", HELP_RENAME),
         Mode::Bookmarks(_)
         | Mode::BookmarkEdit(_)

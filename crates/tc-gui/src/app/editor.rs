@@ -25,6 +25,9 @@ pub enum Ask {
     /// File panel: select (`+`) or deselect (`-`) files by mask.
     Select,
     Deselect,
+    /// SQLite browser: statement to run (F2), CSV file to write (F5).
+    DbSql,
+    DbExport,
 }
 
 impl Ask {
@@ -33,6 +36,8 @@ impl Ask {
             Ask::Goto => "Go to line (N%; offset in hex view)",
             Ask::Select => "Select files (mask, default *)",
             Ask::Deselect => "Deselect files (mask, default *)",
+            Ask::DbSql => "SQL (read-only)",
+            Ask::DbExport => "Export rows as CSV to",
         }
     }
 }
@@ -631,6 +636,7 @@ impl App {
                 let on = input.ask == Ask::Select;
                 self.panels[self.active].select_mask(text, on);
             }
+            Ask::DbSql | Ask::DbExport => self.db_submit(input.ask, text)?,
         }
         Ok(())
     }
@@ -667,14 +673,9 @@ impl App {
         }
     }
 
+    /// The viewer, or the browser for a SQLite file.
     pub(super) fn open_viewer(&mut self, path: PathBuf) {
-        self.mode = match Viewer::open(&path) {
-            Ok(view) => Mode::View {
-                title: path.display().to_string(),
-                view,
-            },
-            Err(e) => Mode::error(format!("{}: {e}", path.display())),
-        };
+        self.mode = super::tools::db::view_mode(&path, path.display().to_string());
     }
 
     pub(super) fn edit_path(&mut self, path: PathBuf) {
