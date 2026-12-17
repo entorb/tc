@@ -99,7 +99,7 @@ jobs:
         run: sh scripts/chk_rs_audit.sh
 
   build:
-    needs: core  # next_tag for TC_VERSION
+    needs: [core, rust]  # next_tag for TC_VERSION
     strategy:
       fail-fast: false
       matrix:
