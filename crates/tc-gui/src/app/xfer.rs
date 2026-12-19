@@ -402,9 +402,10 @@ impl App {
     /// that path; several items, or a trailing separator, mean a directory.
     /// Runs in a worker; conflicts are put to the user through `Mode::Xfer`.
     pub(super) fn run(&mut self, op: Op, targets: &[PathBuf], text: &str) {
-        let active = &self.panels[self.active];
+        let src = self.active;
+        let active = &self.panels[src];
         let to = if Path::new(text).has_root() {
-            &self.panels[1 - self.active]
+            &self.panels[1 - src]
         } else {
             active
         };
@@ -418,6 +419,10 @@ impl App {
             active.side()
         };
         let sides = (src_side, dst_side);
+        if op == Op::Copy {
+            // the copied files stay: drop the marking
+            self.panels[src].unselect_all();
+        }
         self.spawn_xfer(op.verb(), sides.clone(), move |c, ask| {
             // shortcut: needs temp space for the whole selection, upgrade to copy straight from the stream
             let (jobs, _tmp) = match arch {
@@ -997,5 +1002,30 @@ mod tests {
         with(&mut app, KeyCode::Char('v'), KeyModifiers::CONTROL);
         wait(&mut app);
         assert!(matches!(&app.mode, Mode::Message(m) if m.starts_with("Nothing copied")));
+    }
+
+    #[test]
+    fn f5_copy_clears_the_marking() {
+        let left = tempfile::tempdir().unwrap();
+        let right = tempfile::tempdir().unwrap();
+        for f in ["a", "b", "c"] {
+            std::fs::write(left.path().join(f), "x").unwrap();
+        }
+        let mut app = two_panels(left.path(), right.path());
+        settle(&mut app);
+        // mark "a" and "b": Down to "a", Space selects and moves to "b", Space selects it too
+        key(&mut app, KeyCode::Down);
+        key(&mut app, KeyCode::Char(' '));
+        key(&mut app, KeyCode::Char(' '));
+        assert_eq!(app.panels[0].selection_info().0, 2);
+        key(&mut app, KeyCode::F(5));
+        key(&mut app, KeyCode::Enter);
+        wait(&mut app);
+        assert!(right.path().join("a").exists() && right.path().join("b").exists());
+        assert_eq!(
+            app.panels[0].selection_info().0,
+            0,
+            "marking cleared after copy"
+        );
     }
 }
