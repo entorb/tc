@@ -46,6 +46,7 @@ eilseq
 eisdir
 eloop
 emerg
+endlocal
 enotdir
 entorb
 epaint
@@ -170,6 +171,7 @@ scollbar
 selec
 seps
 setgid
+setlocal
 setuid
 shimgvw
 signum
@@ -198,6 +200,7 @@ unmarks
 unpushed
 ureq
 userland
+userprofile
 utime
 venv
 virt
