@@ -21,9 +21,10 @@ pub const INTERVAL: Duration = Duration::from_secs(2);
 /// Cap of one remote sample's output (bounded memory against a misbehaving server).
 const MAX_OUT: u64 = 16 << 20;
 /// Linux `/proc` summary (each part optional), then `ps`; missing tools stay silent.
-const SCRIPT: &str = "grep '^cpu' /proc/stat 2>/dev/null; cat /proc/loadavg /proc/uptime 2>/dev/null; \
+const SCRIPT: &str = "cat /proc/loadavg /proc/uptime 2>/dev/null; \
 grep -E '^(MemTotal|MemAvailable|SwapTotal|SwapFree):' /proc/meminfo 2>/dev/null; \
-nproc 2>/dev/null; echo ---; cat /proc/[0-9]*/stat 2>/dev/null; echo ---; \
+nproc 2>/dev/null; grep '^cpu' /proc/stat 2>/dev/null; echo ---; \
+cat /proc/[0-9]*/stat 2>/dev/null; echo ---; \
 cat /proc/net/dev 2>/dev/null; echo ---; cat /sys/block/*/stat 2>/dev/null; echo ---; \
 ps -eo pid=,user=,pcpu=,rss=,etime=,args= 2>/dev/null";
 
@@ -540,7 +541,7 @@ struct Prev {
 
 /// Percent busy between two `(busy, total)` jiffy counters.
 fn busy(a: (u64, u64), b: (u64, u64)) -> Option<f32> {
-    (b.1 > a.1).then(|| b.0.saturating_sub(a.0) as f32 * 100.0 / (b.1 - a.1) as f32)
+    (b.1 > a.1).then(|| (b.0.saturating_sub(a.0) as f32 * 100.0 / (b.1 - a.1) as f32).min(100.0))
 }
 
 /// Bytes per second between two counter pairs `secs` apart; `None` after a counter reset.
@@ -601,16 +602,38 @@ fn parse_remote(out: &str, prev: &mut Prev) -> Snapshot {
     next.net = parse_net(net);
     next.disk = parse_disk(disk);
     s.procs = list.lines().filter_map(parse_ps).collect();
+    let cores = s.cores.max(next.cores.len());
     if let (Some((b0, t0)), Some((b1, t1))) = (prev.stat, next.stat)
         && t1 > t0
     {
         s.cpu = busy((b0, t0), (b1, t1));
         // per core, like ps and top
-        let per_core = 100.0 * s.cores.max(1) as f32 / (t1 - t0) as f32;
+        let per_core = 100.0 * cores.max(1) as f32 / (t1 - t0) as f32;
         for p in &mut s.procs {
-            if let (Some(u0), Some(u1)) = (prev.procs.get(&p.pid), next.procs.get(&p.pid)) {
-                p.cpu = u1.saturating_sub(*u0) as f32 * per_core;
+            if let Some(&u1) = next.procs.get(&p.pid) {
+                if let Some(&u0) = prev.procs.get(&p.pid) {
+                    p.cpu = u1.saturating_sub(u0) as f32 * per_core;
+                } else if !prev.procs.is_empty() {
+                    // started since the previous sample: credit its lifetime jiffies to this interval
+                    p.cpu = u1 as f32 * per_core;
+                }
+            } else if !next.procs.is_empty() {
+                // started after /proc/<pid>/stat was read (such as `ps` itself): ps's pcpu
+                // divides by a sub-second lifetime and spikes well past 100%
+                p.cpu = 0.0;
             }
+        }
+    } else if !next.procs.is_empty() {
+        for p in &mut s.procs {
+            if !next.procs.contains_key(&p.pid) {
+                p.cpu = 0.0;
+            }
+        }
+    }
+    if cores > 0 {
+        let cap = 100.0 * cores as f32;
+        for p in &mut s.procs {
+            p.cpu = p.cpu.clamp(0.0, cap);
         }
     }
     if prev.cores.len() == next.cores.len() {
@@ -945,6 +968,57 @@ Inter-|   Receive |  Transmit\n face |bytes packets|bytes\n\
             .replace("1002.5", "1004.5");
         assert_eq!(parse_remote(&reset, &mut prev).net, None);
         assert_eq!((s.procs[0].cpu, s.procs[1].cpu), (0.0, 40.0));
+    }
+
+    #[test]
+    fn remote_cpu_clamped_to_cores_and_ps_spike_zeroed() {
+        let head = "cpu  100 0 100 800 0 0 0 0\n4\n";
+        let first = format!(
+            "{head}---\n\
+             77 (work) S 1 77 77 0 -1 4194304 100 0 0 0 10 0 0 0 20 0 1 0\n\
+             ---\n---\n---\n\
+             77 alice 500.0 800 02:05 /usr/bin/work\n\
+             999 alice 300.0 100 00:00 ps -eo pid=,user=,pcpu=,rss=,etime=,args=\n"
+        );
+        let mut prev = Prev::default();
+        let s1 = parse_remote(&first, &mut prev);
+        // first sample: pid 77 clamped to 400% (4 cores), ps itself (not in /proc/*/stat) is 0%
+        assert_eq!((s1.procs[0].cpu, s1.procs[1].cpu), (400.0, 0.0));
+
+        // second sample: 200 total jiffies elapsed, pid 77 used 250 jiffies (skew -> 500%) -> 400%
+        // pid 88 is new in /proc/*/stat with 20 jiffies -> 20 * 100 * 4 / 200 = 40%
+        // pid 1000 is ps itself (not in /proc/*/stat) reporting 300% -> 0%
+        let second = "cpu  200 0 100 900 0 0 0 0\n4\n---\n\
+             77 (work) S 1 77 77 0 -1 4194304 100 0 0 0 260 0 0 0 20 0 1 0\n\
+             88 (new) S 1 88 88 0 -1 4194304 100 0 0 0 20 0 0 0 20 0 1 0\n\
+             ---\n---\n---\n\
+             77 alice 10.0 800 02:07 /usr/bin/work\n\
+             88 alice 99.0 200 00:01 /usr/bin/new\n\
+             1000 alice 300.0 100 00:00 ps -eo pid=,user=,pcpu=,rss=,etime=,args=\n";
+        let s2 = parse_remote(second, &mut prev);
+        assert_eq!(
+            (s2.procs[0].cpu, s2.procs[1].cpu, s2.procs[2].cpu),
+            (400.0, 40.0, 0.0)
+        );
+    }
+
+    #[test]
+    fn missing_proc_baseline_keeps_ps_fallback() {
+        let mut prev = Prev::default();
+        // sample 1: valid /proc/stat, but /proc/[0-9]*/stat failed (empty)
+        let first = "cpu  100 0 100 800 0 0 0 0\n4\n---\n---\n---\n---\n\
+             77 alice 0.5 800 99:00 /usr/bin/idle\n";
+        parse_remote(first, &mut prev);
+        assert!(prev.stat.is_some() && prev.procs.is_empty());
+
+        // sample 2: idle long-lived process has 10_000 lifetime jiffies; must keep ps fallback (0.5%)
+        let second = "cpu  200 0 100 1500 0 0 0 0\n4\n---\n\
+             77 (idle) S 1 77 77 0 -1 4194304 100 0 0 0 10000 0 0 0 20 0 1 0\n\
+             ---\n---\n---\n\
+             77 alice 0.5 800 99:02 /usr/bin/idle\n\
+             1000 alice 300.0 100 00:00 ps -eo pid=,user=,pcpu=,rss=,etime=,args=\n";
+        let s2 = parse_remote(second, &mut prev);
+        assert_eq!((s2.procs[0].cpu, s2.procs[1].cpu), (0.5, 0.0));
     }
 
     #[test]
