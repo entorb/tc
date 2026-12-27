@@ -39,7 +39,7 @@ fn bmp(rgba: &[u8], n: u32) -> Vec<u8> {
         out.extend(v.to_le_bytes()); // BI_RGB, image size, 72 dpi, palette
     }
     for row in rgba.chunks_exact(n as usize * 4).rev() {
-        for p in row.chunks_exact(4) {
+        for p in row.as_chunks::<4>().0 {
             out.extend([p[2], p[1], p[0], p[3]]);
         }
     }
