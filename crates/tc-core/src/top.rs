@@ -187,7 +187,7 @@ pub struct Point {
 
 impl Point {
     fn of(s: &Snapshot) -> Self {
-        let pct = |used: u64, total: u64| (total > 0).then(|| used as f32 * 100.0 / total as f32);
+        let pct = |used: u64, total: u64| (total > 0).then_some(used as f32 * 100.0 / total as f32);
         Point {
             cpu: s.cpu,
             mem: pct(s.mem_used, s.mem_total),

@@ -95,9 +95,9 @@ impl Editor {
             source,
         };
         let dir = target.parent().unwrap_or(Path::new("."));
-        let mut tmp = tempfile::NamedTempFile::new_in(dir).map_err(&err)?;
-        let perms = fs::metadata(&target).map_err(&err)?.permissions();
-        fs::set_permissions(tmp.path(), perms).map_err(&err)?;
+        let mut tmp = tempfile::NamedTempFile::new_in(dir).map_err(err)?;
+        let perms = fs::metadata(&target).map_err(err)?.permissions();
+        fs::set_permissions(tmp.path(), perms).map_err(err)?;
 
         let encoding = if to_utf8 { UTF_8 } else { self.encoding };
         let bom = self.bom && (!to_utf8 || self.encoding == UTF_8);
@@ -113,7 +113,7 @@ impl Editor {
             buf: Vec::new(),
         };
         if bom {
-            sink.w.write_all(bom_bytes(encoding)).map_err(&err)?;
+            sink.w.write_all(bom_bytes(encoding)).map_err(err)?;
         }
         let mut line = String::new();
         // last written line lacks its line break (Git and GitHub want one at the end)
@@ -145,7 +145,7 @@ impl Editor {
         }
         sink.finish(&err)?;
         drop(sink);
-        tmp.as_file().sync_all().map_err(&err)?;
+        tmp.as_file().sync_all().map_err(err)?;
         tmp.persist(&target).map_err(|e| err(e.error))?;
 
         self.encoding = encoding;
