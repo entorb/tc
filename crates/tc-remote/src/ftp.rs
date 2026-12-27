@@ -35,9 +35,13 @@ pub fn connect(url: &Url, ask: Ask) -> Result<Arc<dyn Remote>> {
     if url.scheme == Scheme::Ftps {
         let roots =
             rustls::RootCertStore::from_iter(webpki_roots::TLS_SERVER_ROOTS.iter().cloned());
-        let config = rustls::ClientConfig::builder()
-            .with_root_certificates(roots)
-            .with_no_client_auth();
+        let config = rustls::ClientConfig::builder_with_provider(
+            rustls::crypto::aws_lc_rs::default_provider().into(),
+        )
+        .with_safe_default_protocol_versions()
+        .map_err(err)?
+        .with_root_certificates(roots)
+        .with_no_client_auth();
         let ftp = RustlsFtpStream::connect_timeout(addr, TIMEOUT)
             .map_err(err)?
             .into_secure(RustlsConnector::from(Arc::new(config)), &url.host)
