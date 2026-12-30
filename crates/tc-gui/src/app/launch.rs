@@ -1,11 +1,14 @@
 //! Hand files to the desktop, a terminal or an editor; create new files.
 
-use super::{App, Mode, READ_ONLY, REMOTE};
+use super::{App, Done, Mode, READ_ONLY, REMOTE, VIEW_CAP};
 use std::ffi::{OsStr, OsString};
 use std::path::{Path, PathBuf};
-use tc_core::archive::Format;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, AtomicU64};
+use tc_core::archive::{Format, TempDir};
 use tc_core::cmdline::{self, LineEdit};
-use tc_core::ops;
+use tc_core::vfs::{self, Remote, Side};
+use tc_core::{Error, ops};
 
 impl App {
     /// Regular file under the cursor that Enter hands to the desktop (archives open in the panel).
@@ -96,18 +99,32 @@ impl App {
         true
     }
 
-    /// Shift+F3: ask for a new file name (empty prompt).
+    /// Shift+F3: ask for a new file name (empty prompt); local and remote panels.
     pub(super) fn new_file_prompt(&mut self) {
-        if self.ensure_local_writable() {
-            self.mode = Mode::NewFile(LineEdit::default());
+        if self.panels[self.active].archive().is_some() {
+            self.mode = Mode::Message(READ_ONLY.into());
+            return;
         }
+        self.mode = Mode::NewFile(LineEdit::default());
     }
 
     /// Create `name` unless it exists (never truncates), then edit it in the internal editor.
+    /// Remote: touch remotely, edit a local temp copy (like F4) and upload on save.
     pub(super) fn new_file(&mut self, name: &str) {
+        if name.is_empty() {
+            return;
+        }
         let dir = self.panels[self.active].path().to_owned();
+        if let Some(r) = self.panels[self.active].remote().cloned() {
+            let title = PathBuf::from(format!("{}{}", r.url(), vfs::rpath(&dir.join(name))));
+            let name_os = OsString::from(name);
+            return self.spawn("Creating", title, 0, false, move |progress, cancel| {
+                let res = touch_and_download(&r, &dir, &name_os, progress, cancel);
+                Done::Fetched(r, dir.join(&name_os), res)
+            });
+        }
         let path = dir.join(name);
-        if name.is_empty() || path.is_dir() {
+        if path.is_dir() {
             return;
         }
         if std::fs::symlink_metadata(&path).is_err() {
@@ -129,4 +146,27 @@ impl App {
             self.external_edit(path);
         }
     }
+}
+
+/// Remote Shift+F3 worker: create `name` empty unless it already exists (never truncates), then
+/// download it to a local temp file for the editor. An existing directory aborts silently.
+fn touch_and_download(
+    r: &Arc<dyn Remote>,
+    dir: &Path,
+    name: &OsStr,
+    progress: &AtomicU64,
+    cancel: &AtomicBool,
+) -> tc_core::Result<(TempDir, PathBuf)> {
+    // before join/stat: Path::join replaces dir on absolute name, skipping touch_in's check
+    let name = ops::single_name(name)?;
+    let side = Side::Remote(r.clone());
+    let path = dir.join(name);
+    match side.stat(&path)? {
+        Some(e) if e.is_dir => return Err(Error::Cancelled),
+        Some(_) => {}
+        None => {
+            side.touch_in(dir, name)?;
+        }
+    }
+    vfs::download_temp(r, &path, VIEW_CAP, progress, cancel)
 }

@@ -403,6 +403,31 @@ mod tests {
         assert_eq!(m.paths(), ["/"]);
     }
 
+    #[test]
+    fn touch_in_creates_empty_never_truncates_and_validates_name() {
+        use std::ffi::OsStr;
+        let tmp = tempfile::tempdir().unwrap();
+        let m = Mem::new();
+        let r = Side::Remote(m.clone());
+        let p_local = Side::Local
+            .touch_in(tmp.path(), OsStr::new("new.txt"))
+            .unwrap();
+        assert_eq!(fs::read(&p_local).unwrap(), b"");
+        let p_rem = r.touch_in(Path::new("/"), OsStr::new("new.txt")).unwrap();
+        assert_eq!(p_rem, PathBuf::from("/new.txt"));
+        assert_eq!(m.get("/new.txt").unwrap(), b"");
+        m.put("/keep", b"keep");
+        fs::write(tmp.path().join("keep"), "keep").unwrap();
+        for (side, dir) in [(Side::Local, tmp.path()), (r, Path::new("/"))] {
+            for bad in ["keep", "a/b", "..", ".", ""] {
+                assert!(side.touch_in(dir, OsStr::new(bad)).is_err(), "{bad}");
+            }
+        }
+        assert_eq!(fs::read(tmp.path().join("keep")).unwrap(), b"keep");
+        assert_eq!(m.get("/keep").unwrap(), b"keep");
+        assert_eq!(m.paths(), ["/", "/keep", "/new.txt"]);
+    }
+
     /// Windows refuses to rename onto a read-only file; a confirmed overwrite still works.
     #[test]
     fn download_overwrites_read_only_file() {

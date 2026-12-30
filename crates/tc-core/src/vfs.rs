@@ -152,6 +152,13 @@ impl Side {
         Ok(path)
     }
 
+    /// Create empty file `name` (a single path component) inside `parent`; never truncates an existing file.
+    pub fn touch_in(&self, parent: &Path, name: &std::ffi::OsStr) -> Result<PathBuf> {
+        let path = parent.join(ops::single_name(name)?);
+        self.write_new(&path, &mut |_| Ok(()))?;
+        Ok(path)
+    }
+
     pub fn mkdir(&self, p: &Path) -> Result<()> {
         match self {
             Side::Remote(r) => r.mkdir(&rpath(p)),

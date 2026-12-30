@@ -385,6 +385,129 @@ mod tests {
         }
     }
 
+    /// Shift+F3 on SSH/SFTP (and FTP): exclusive empty touch, never truncates, local temp edit round-trip.
+    #[test]
+    #[ignore = "needs a server"]
+    fn live_touch_new_file() {
+        use std::ffi::OsStr;
+        use std::sync::Arc;
+        use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+        use tc_core::vfs::{Side, download_temp, rpath, transfer};
+
+        /// Best-effort removal of this run's directory, also when an assert panics midway.
+        struct CleanOnDrop {
+            r: Arc<dyn Remote>,
+            dir: PathBuf,
+        }
+        impl Drop for CleanOnDrop {
+            fn drop(&mut self) {
+                let _ = Side::Remote(self.r.clone()).delete(&self.dir);
+            }
+        }
+
+        static SEQ: AtomicU64 = AtomicU64::new(0);
+        for l in live("touch") {
+            // unique per run: leftovers of an interrupted run never break a rerun
+            let nanos = std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map_or(0, |d| d.as_nanos());
+            let name = format!(
+                "run-{}-{}-{nanos}",
+                std::process::id(),
+                SEQ.fetch_add(1, Ordering::Relaxed)
+            );
+            let dir = l.base.join(name);
+            l.r.mkdir(&rpath(&dir)).unwrap();
+            let _clean = CleanOnDrop {
+                r: l.r.clone(),
+                dir: dir.clone(),
+            };
+
+            let side = Side::Remote(l.r.clone());
+            let created = side.touch_in(&dir, OsStr::new("created.txt")).unwrap();
+            let meta = l.r.stat(&rpath(&created)).unwrap().unwrap();
+            assert!(!meta.is_dir && meta.size == 0, "{}: {meta:?}", l.var);
+
+            // independent check over the system ssh client for SFTP
+            if l.var == "TC_TEST_SFTP" {
+                let out = ssh_command(
+                    &l.url,
+                    "test -f created.txt && cat created.txt",
+                    &rpath(&dir),
+                )
+                .unwrap()
+                .output()
+                .unwrap();
+                assert!(out.status.success(), "{}: {out:?}", l.var);
+                assert_eq!(String::from_utf8_lossy(&out.stdout).trim(), "", "{out:?}");
+            }
+
+            // the editor's download -> local edit -> upload-overwrite cycle
+            let (tmp_dir, local) = download_temp(
+                &l.r,
+                &created,
+                1 << 20,
+                &AtomicU64::new(0),
+                &AtomicBool::new(false),
+            )
+            .unwrap();
+            assert_eq!(std::fs::read(&local).unwrap(), b"");
+            std::fs::write(&local, b"from editor").unwrap();
+            let over = &mut |_: &Path, _: &Path| tc_core::ops::Decision::Overwrite;
+            transfer(
+                &Side::Local,
+                &local,
+                &side,
+                &created,
+                false,
+                over,
+                &tc_core::ops::Progress::default(),
+            )
+            .unwrap();
+            drop(tmp_dir);
+            if l.var == "TC_TEST_SFTP" {
+                let out = ssh_command(&l.url, "cat created.txt", &rpath(&dir))
+                    .unwrap()
+                    .output()
+                    .unwrap();
+                assert_eq!(
+                    String::from_utf8_lossy(&out.stdout).trim(),
+                    "from editor",
+                    "{out:?}"
+                );
+            }
+
+            // touching an existing file never truncates it
+            assert!(
+                side.touch_in(&dir, OsStr::new("created.txt")).is_err(),
+                "{}",
+                l.var
+            );
+            let mut content = Vec::new();
+            l.r.read(&rpath(&created), &mut |r| {
+                r.read_to_end(&mut content)
+                    .map(drop)
+                    .map_err(|e| Error::Remote(e.to_string()))
+            })
+            .unwrap();
+            assert_eq!(content, b"from editor", "{}", l.var);
+
+            // path names that could escape the run directory are refused
+            for bad in ["sub/escape.txt", "../escape.txt", "..", ""] {
+                assert!(
+                    side.touch_in(&dir, OsStr::new(bad)).is_err(),
+                    "{bad} on {}",
+                    l.var
+                );
+            }
+            assert!(gone(&l, &l.base.join("escape.txt")));
+
+            // special shell characters in the name need no shell quoting on the VFS path
+            let special = side.touch_in(&dir, OsStr::new("it's new.txt")).unwrap();
+            assert_eq!(l.r.stat(&rpath(&special)).unwrap().unwrap().size, 0);
+        }
+    }
+
     /// Counted delete of a tree: bytes, files, dirs done match the scanned totals; nothing left.
     #[test]
     #[ignore = "needs a server"]

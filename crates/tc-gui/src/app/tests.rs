@@ -1,10 +1,10 @@
 use super::menu::{
-    DB_FOOTER, EDIT_FOOTER, FIND_FORM_FOOTER, FORM_FOOTER, FOUND_FOOTER, Footer, NCDU_SHIFT,
+    Footer, DB_FOOTER, EDIT_FOOTER, FIND_FORM_FOOTER, FORM_FOOTER, FOUND_FOOTER, NCDU_SHIFT,
     RENAME_FOOTER, SETTINGS_FOOTER, SHIFT_FOOTER, SYNC_FOOTER, VIEW_FOOTER,
 };
 use super::*;
-use crate::KeyModifiers;
 use crate::fmt;
+use crate::KeyModifiers;
 
 pub(super) fn key(app: &mut App, code: KeyCode) {
     app.on_key(KeyEvent::new(code, KeyModifiers::NONE));
@@ -554,16 +554,96 @@ fn shift_f3_creates_file_in_internal_editor_and_shift_f4_edits_externally() {
         key(&mut app, KeyCode::Esc);
     }
 
-    // Remote: both Shift+F3 and Shift+F4 report remote error
+    // Remote: Shift+F4 still reports remote-only; Shift+F3 touches remotely and opens the editor
     let mem = tc_core::vfs::mem::Mem::new();
-    mem.put("/f.txt", b"hi");
-    app.panels[1].open_remote(mem, "/".into()).unwrap();
+    mem.put("/keep.txt", b"hi\n");
+    app.panels[1].open_remote(mem.clone(), "/".into()).unwrap();
     settle(&mut app);
     app.active = 1;
-    key(&mut app, KeyCode::Down);
-    for f in [3, 4] {
-        with(&mut app, KeyCode::F(f), KeyModifiers::SHIFT);
-        assert!(matches!(&app.mode, Mode::Message(m) if m == REMOTE));
+    with(&mut app, KeyCode::F(4), KeyModifiers::SHIFT);
+    assert!(matches!(&app.mode, Mode::Message(m) if m == REMOTE));
+    key(&mut app, KeyCode::Esc);
+
+    with(&mut app, KeyCode::F(3), KeyModifiers::SHIFT);
+    assert!(matches!(&app.mode, Mode::NewFile(l) if l.text.is_empty()));
+    type_text(&mut app, "created.txt");
+    wait(&mut app);
+    assert!(matches!(app.mode, Mode::Edit { .. }));
+    assert_eq!(mem.get("/created.txt").unwrap(), b"");
+    key(&mut app, KeyCode::Esc);
+    assert!(matches!(app.mode, Mode::Normal));
+    app.tick();
+    settle(&mut app);
+    assert!(app.edit_remote.is_none());
+    assert!(app.panels[1]
+        .entries()
+        .iter()
+        .any(|e| e.name == "created.txt"));
+
+    // Existing remote file opened without truncating; save uploads back to the remote
+    with(&mut app, KeyCode::F(3), KeyModifiers::SHIFT);
+    type_text(&mut app, "keep.txt");
+    wait(&mut app);
+    assert!(matches!(app.mode, Mode::Edit { .. }));
+    assert_eq!(rows(&mut app), ["hi", ""]);
+    key(&mut app, KeyCode::Char('!'));
+    key(&mut app, KeyCode::F(2));
+    wait(&mut app);
+    assert!(matches!(app.mode, Mode::Edit { error: None, .. }));
+    assert_eq!(mem.get("/keep.txt").unwrap(), b"!hi\n");
+    key(&mut app, KeyCode::Esc);
+    settle(&mut app);
+
+    // Invalid path name rejected: error popup, nothing written outside the directory
+    with(&mut app, KeyCode::F(3), KeyModifiers::SHIFT);
+    type_text(&mut app, "sub/escape.txt");
+    wait(&mut app);
+    assert!(matches!(&app.mode, Mode::Message(m) if m.contains("invalid name")));
+    assert_eq!(mem.paths(), ["/", "/created.txt", "/keep.txt"]);
+    key(&mut app, KeyCode::Esc);
+}
+
+#[test]
+fn shift_f3_remote_validates_name_before_stat_and_existing_dir_is_silent() {
+    let local = tempfile::tempdir().unwrap();
+    let mem = tc_core::vfs::mem::Mem::new();
+    mem.dir("/work");
+    mem.dir("/work/sub");
+    mem.put("/work/sub/keep.txt", b"nested\n");
+    mem.put("/work/valid.txt", b"valid\n");
+    mem.put("/outside.txt", b"outside\n");
+    let mut app = two_panels(local.path(), local.path());
+    app.panels[0]
+        .open_remote(mem.clone(), "/work".into())
+        .unwrap();
+    settle(&mut app);
+
+    // Existing directory name: silent abort to Normal, no error popup, no edit_remote left
+    with(&mut app, KeyCode::F(3), KeyModifiers::SHIFT);
+    type_text(&mut app, "sub");
+    wait(&mut app);
+    assert!(matches!(app.mode, Mode::Normal));
+    assert!(app.edit_remote.is_none());
+    settle(&mut app);
+
+    // Existing nested or absolute target: rejected before stat, never opened
+    for name in ["sub/keep.txt", "/outside.txt"] {
+        with(&mut app, KeyCode::F(3), KeyModifiers::SHIFT);
+        type_text(&mut app, name);
+        wait(&mut app);
+        assert!(
+            matches!(&app.mode, Mode::Message(m) if m.contains("invalid name")),
+            "{name}"
+        );
         key(&mut app, KeyCode::Esc);
+        assert!(matches!(app.mode, Mode::Normal));
     }
+
+    // Valid existing single-component name still opens
+    with(&mut app, KeyCode::F(3), KeyModifiers::SHIFT);
+    type_text(&mut app, "valid.txt");
+    wait(&mut app);
+    assert!(matches!(app.mode, Mode::Edit { .. }));
+    assert_eq!(rows(&mut app), ["valid", ""]);
+    assert_eq!(mem.get("/outside.txt").unwrap(), b"outside\n");
 }

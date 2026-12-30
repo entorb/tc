@@ -152,7 +152,9 @@ Ctrl+O          open a terminal in this directory (local panels only)
 
 == Files ==
 F3              view (media: preview)
-Shift+F3        create a new file (asks the name) and edit it
+Shift+F3        create a new file (asks the name) and edit it;
+                remote: creates empty file remotely (never
+                truncates), edits local temp copy, saved back
 F4              edit (media: default application)
 Shift+F4        edit in external editor; editor not found: opens
                 Settings to set or pick (F2) one
@@ -924,7 +926,7 @@ pub fn key_help(help: &str, label: &str) -> String {
 
 #[cfg(test)]
 mod tests {
-    use super::{HelpLine, help_filter, help_line};
+    use super::{help_filter, help_line, HelpLine};
 
     #[test]
     fn help_lines_split_and_filter_by_entry() {

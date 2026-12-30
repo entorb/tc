@@ -332,8 +332,8 @@ fn same_file(a: &Path, b: &Path) -> bool {
     matches!((fs::canonicalize(a), fs::canonicalize(b)), (Ok(a), Ok(b)) if a == b)
 }
 
-/// `name` must be a single path component.
-pub(crate) fn single_name(name: &OsStr) -> Result<&OsStr> {
+/// `name` must be a single path component, else [`Error::InvalidName`] (never empty, `.`, `..` or a path).
+pub fn single_name(name: &OsStr) -> Result<&OsStr> {
     let mut parts = Path::new(name).components();
     match (parts.next(), parts.next()) {
         (Some(Component::Normal(n)), None) => Ok(n),
