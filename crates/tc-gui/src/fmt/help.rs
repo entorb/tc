@@ -553,6 +553,7 @@ Esc / q / F10   close
 Up/Down         move
 Enter           connect
 Insert / a      add a connection
+Ctrl+N          add the running Docker / Podman containers
 F4 / e          edit the connection
 Delete/Bksp     remove the connection
 /               filter: Enter keeps, Esc clears
@@ -560,12 +561,12 @@ Esc / q / F10   close
 
 == Connection form (Insert / F4 in Connections) ==
 Tab/Up/Down     next / previous field
-Space/Left/Right  Type: SFTP, FTP, FTPS, Docker, Podman,
-                Kubernetes (fields follow the type)
+Space/Left/Right  Type: SFTP, FTP, FTPS, Kubernetes
+                (fields follow the type)
 Host            a whole URL typed here (sftp://me@h:22/dir)
                 fills the other fields
-F2              Docker / Podman / Kubernetes: pick a running
-                container (also Enter while the field is empty)
+F2              Kubernetes: pick a running pod (also Enter
+                while the field is empty)
 Enter           save (the line under the fields shows the URL)
 Esc             back to the list
 

@@ -4,6 +4,7 @@ use std::collections::VecDeque;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::mpsc::Receiver;
 use std::thread;
 use std::time::{Duration, Instant};
 
@@ -324,6 +325,8 @@ pub struct App {
     /// Saved connection URLs (Ctrl+N) and the file they are saved to.
     pub connections: Vec<PathBuf>,
     pub connections_file: Option<PathBuf>,
+    /// Running Docker / Podman discovery; results are appended to `connections`.
+    container_job: Option<Receiver<Vec<PathBuf>>>,
     /// Remote file open in the editor: saves are uploaded to it; the temp copy lives until the editor closes.
     edit_remote: Option<(Arc<dyn Remote>, PathBuf, TempDir)>,
     /// Last check of the viewed or edited file for outside changes, and the change already asked about.
@@ -405,6 +408,7 @@ impl App {
             ncdu: None,
             connections: Vec::new(),
             connections_file: None,
+            container_job: None,
             edit_remote: None,
             watch_at: Instant::now(),
             watch_seen: None,
@@ -449,7 +453,11 @@ impl App {
             }
             _ => false,
         };
-        if working || self.dir_job.is_some() || panels.any(|p| p.loading().is_some()) {
+        if working
+            || self.container_job.is_some()
+            || self.dir_job.is_some()
+            || panels.any(|p| p.loading().is_some())
+        {
             Duration::from_millis(100)
         } else {
             Duration::from_secs(1)
@@ -742,7 +750,7 @@ impl App {
             KeyCode::Char('m') => self.multi_rename(),
             KeyCode::Char('o') => self.start_terminal(),
             KeyCode::Char('e') => self.sync_open(),
-            KeyCode::Char('n') => self.open_list(Mode::Connections(0)),
+            KeyCode::Char('n') => self.docker_containers(),
             KeyCode::Char('z') => self.popular_open(),
             KeyCode::Char('k') => self.toggle_browse_sync(),
             KeyCode::Char(' ') => self.spawn_ncdu(),

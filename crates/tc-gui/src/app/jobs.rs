@@ -182,6 +182,7 @@ impl App {
         }
         self.popular_tick();
         self.update_tick();
+        self.containers_tick();
         if matches!(self.mode, Mode::Normal)
             && let Some(setup) = self.sync_again.take()
         {

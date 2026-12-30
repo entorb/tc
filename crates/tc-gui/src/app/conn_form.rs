@@ -9,15 +9,10 @@ use std::thread;
 use tc_core::cmdline::LineEdit;
 use tc_remote::{Pick, Scheme, Url};
 
-/// Type dropdown, in `Scheme::ALL` order.
-const TYPES: [&str; 6] = [
-    "SFTP (SSH)",
-    "FTP",
-    "FTPS",
-    "Docker",
-    "Podman",
-    "Kubernetes",
-];
+/// Type dropdown and its schemes, in the same order. Docker and Podman are not created here:
+/// Ctrl+N adds the running containers, the form keeps such a URL whole when editing it.
+const TYPES: [&str; 4] = ["SFTP (SSH)", "FTP", "FTPS", "Kubernetes"];
+const SCHEMES: [Scheme; 4] = [Scheme::Sftp, Scheme::Ftp, Scheme::Ftps, Scheme::Kube];
 const TYPE: usize = 0;
 pub const HOST: usize = 1;
 const USER: usize = 2;
@@ -88,8 +83,9 @@ impl ConnForm {
             error: None,
         };
         match Url::parse(text) {
-            Ok(u) => f.fill(&u),
-            Err(_) => f.set(HOST, text),
+            // a Docker / Podman URL has no type in the dropdown: it stays whole in Host
+            Ok(u) if SCHEMES.contains(&u.scheme) => f.fill(&u),
+            _ => f.set(HOST, text),
         }
         f.relabel();
         f
@@ -97,7 +93,7 @@ impl ConnForm {
 
     pub fn scheme(&self) -> Scheme {
         match self.rows[TYPE] {
-            FormRow::Choice(_, _, i) => Scheme::ALL[i],
+            FormRow::Choice(_, _, i) => SCHEMES[i],
             _ => Scheme::Sftp,
         }
     }
@@ -110,8 +106,16 @@ impl ConnForm {
         }
     }
 
-    /// Port is no field of a container connection.
+    fn whole_container(&self) -> bool {
+        Url::parse(self.text(HOST))
+            .is_ok_and(|u| matches!(u.scheme, Scheme::Docker | Scheme::Podman))
+    }
+
+    /// Whole Docker / Podman URLs have only Host; Kubernetes has no Port.
     pub fn hidden(&self, row: usize) -> bool {
+        if self.whole_container() {
+            return row != HOST;
+        }
         row == PORT && self.scheme().is_container()
     }
 
@@ -138,7 +142,7 @@ impl ConnForm {
     }
 
     fn fill(&mut self, u: &Url) {
-        if let Some(i) = Scheme::ALL.iter().position(|&s| s == u.scheme) {
+        if let Some(i) = SCHEMES.iter().position(|&s| s == u.scheme) {
             self.rows[TYPE] = FormRow::Choice("Type", &TYPES, i);
         }
         let port = if u.port == u.scheme.default_port() {
@@ -156,10 +160,12 @@ impl ConnForm {
         }
     }
 
-    /// A whole URL typed or pasted into the host field is spread over the fields.
+    /// A whole URL typed or pasted into the host field is spread over the fields; a Docker or
+    /// Podman URL (no type in the dropdown) stays whole.
     fn spread_url(&mut self) {
         if self.text(HOST).contains("://")
             && let Ok(u) = Url::parse(self.text(HOST))
+            && SCHEMES.contains(&u.scheme)
         {
             self.fill(&u);
             self.relabel();
@@ -169,13 +175,14 @@ impl ConnForm {
     /// Line under the fields: the URL Enter saves and how the type connects.
     pub fn hint(&self) -> String {
         let url = self.url().unwrap_or_else(|_| "-".into());
-        let how = match self.scheme() {
+        // a whole Docker / Podman URL in Host: the dropdown's type does not apply to it
+        let how = match Url::parse(&url).map_or(self.scheme(), |u| u.scheme) {
             Scheme::Sftp => "Keys or ssh-agent log in, else the password is asked on connect.",
             Scheme::Ftp | Scheme::Ftps => {
                 "The password is asked on connect (empty user: anonymous)."
             }
             Scheme::Docker | Scheme::Podman => {
-                "Runs the CLI's exec: the container must be running and have sh."
+                "Edit the full URL in Host. Runs the CLI's exec: the container must be running and have sh."
             }
             Scheme::Kube => "Runs kubectl exec (current context): the pod needs sh.",
         };
@@ -246,7 +253,11 @@ impl App {
                 } else {
                     -1
                 };
-                f.focus = step_focus(0..f.rows.len(), f.focus, delta, |i| f.hidden(i));
+                f.focus = if f.whole_container() {
+                    HOST
+                } else {
+                    step_focus(0..f.rows.len(), f.focus, delta, |i| f.hidden(i))
+                };
             }
             _ => {
                 if let Some(row) = f.rows.get_mut(f.focus) {
@@ -371,12 +382,39 @@ mod tests {
         f.set(PORT, "");
         f.set(DIR, "data");
         assert_eq!(f.url().unwrap(), "sftp://h/data");
-        f.rows[TYPE] = FormRow::Choice("Type", &TYPES, 5);
+        f.rows[TYPE] = FormRow::Choice("Type", &TYPES, 3);
         f.set(PORT, "x"); // hidden for containers: ignored
         assert_eq!(f.url().unwrap(), "kube://default/h/data");
         // a pasted URL that does not parse stays as typed
         let f = form("nonsense");
         assert_eq!(f.text(HOST), "nonsense");
+    }
+
+    #[test]
+    fn docker_url_stays_whole() {
+        // Docker / Podman have no type in the dropdown: the URL is not spread over the
+        // fields, Enter saves it unchanged (F4 on an autodetected container)
+        let f = form("docker://web/srv");
+        assert_eq!(
+            (f.text(HOST), f.text(USER), f.text(DIR)),
+            ("docker://web/srv", "", "")
+        );
+        assert_eq!(f.url().unwrap(), "docker://web/srv");
+        assert_eq!(f.scheme(), Scheme::Sftp);
+        assert!((0..f.rows.len()).all(|i| f.hidden(i) == (i != HOST)));
+        assert!(f.hint().contains("Edit the full URL in Host"));
+        // typed into Host, it is not spread either
+        let mut f = form("");
+        f.set(HOST, "podman://box");
+        f.spread_url();
+        assert_eq!(f.text(HOST), "podman://box");
+        let dir = tempfile::tempdir().unwrap();
+        let mut app = two_panels(dir.path(), dir.path());
+        app.mode = Mode::ConnEdit(Box::new(f));
+        key(&mut app, KeyCode::Down);
+        assert!(matches!(&app.mode, Mode::ConnEdit(f) if f.focus == HOST));
+        key(&mut app, KeyCode::Up);
+        assert!(matches!(&app.mode, Mode::ConnEdit(f) if f.focus == HOST));
     }
 
     #[test]

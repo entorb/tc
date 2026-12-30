@@ -1,7 +1,7 @@
 //! Remote sessions: connect (Ctrl+N list, host key and password prompts), fetch for the editor, disconnect.
 
 use super::{App, ConnForm, Done, Filter, Mode, VIEW_CAP, edit_key, list_nav, list_rows};
-use crate::{KeyCode, KeyEvent};
+use crate::{KeyCode, KeyEvent, KeyModifiers};
 use std::mem;
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -10,7 +10,7 @@ use std::thread;
 use tc_core::cmdline::LineEdit;
 use tc_core::vfs::{self, Remote, Side};
 use tc_core::{Error, hotlist};
-use tc_remote::Prompt;
+use tc_remote::{Prompt, Scheme};
 
 impl App {
     /// Panels and tabs on a remote go back to their local directory; remembered remote
@@ -55,6 +55,9 @@ impl App {
     }
 
     pub(super) fn connections_key(&mut self, key: KeyEvent, sel: usize) {
+        if key.code == KeyCode::Char('n') && key.modifiers.contains(KeyModifiers::CONTROL) {
+            return self.docker_containers();
+        }
         let mut sel = sel.min(self.connections.len().saturating_sub(1));
         if list_nav(&mut self.list_filter, &self.connections, &mut sel, key) {
             self.mode = Mode::Connections(sel);
@@ -93,6 +96,43 @@ impl App {
             _ => {}
         }
         self.mode = Mode::Connections(sel);
+    }
+
+    /// Open the saved connections now; append running Docker / Podman containers when ready.
+    pub(super) fn docker_containers(&mut self) {
+        let (tx, rx) = mpsc::channel();
+        thread::spawn(move || {
+            let mut rows = Vec::new();
+            for scheme in [Scheme::Docker, Scheme::Podman] {
+                if let Ok(picks) = tc_remote::running(scheme) {
+                    rows.extend(
+                        picks
+                            .into_iter()
+                            .map(|p| PathBuf::from(format!("{}://{}", scheme.name(), p.host))),
+                    );
+                }
+            }
+            let _ = tx.send(rows);
+        });
+        self.container_job = Some(rx);
+        self.mode = Mode::Connections(0);
+    }
+
+    pub(super) fn containers_tick(&mut self) {
+        let Some(rx) = &self.container_job else {
+            return;
+        };
+        let rows = match rx.try_recv() {
+            Ok(rows) => rows,
+            Err(TryRecvError::Empty) => return,
+            Err(TryRecvError::Disconnected) => Vec::new(),
+        };
+        self.container_job = None;
+        for row in rows {
+            if !self.connections.contains(&row) {
+                self.connections.push(row);
+            }
+        }
     }
 
     /// Store an added or edited URL (no passwords: they are asked on connect).
@@ -257,20 +297,23 @@ mod tests {
     fn connection_list_add_edit_delete() {
         let dir = tempfile::tempdir().unwrap();
         let mut app = two_panels(dir.path(), dir.path());
-        with(&mut app, KeyCode::Char('n'), KeyModifiers::CONTROL);
-        assert!(matches!(app.mode, Mode::Connections(0)));
+        // a Docker container as Ctrl+N autodetects it (94b8076), seeded instead of running
+        // `docker ps`: the test must not depend on a Docker daemon with containers
+        app.connections.push(PathBuf::from("docker://web"));
+        app.mode = Mode::Connections(0);
         // new: focus on Host, Down to User
         key(&mut app, KeyCode::Insert);
         type_keys(&mut app, "h");
         key(&mut app, KeyCode::Down);
         type_keys(&mut app, "me");
         key(&mut app, KeyCode::Enter);
-        assert_eq!(app.connections, [PathBuf::from("sftp://me@h")]);
+        // the Docker container is at index 0; rest of test operates on index 1 (SFTP)
         key(&mut app, KeyCode::F(4));
         type_keys(&mut app, "ost");
         key(&mut app, KeyCode::Enter);
-        assert_eq!(app.connections, [PathBuf::from("sftp://me@host")]);
-        // Docker: Space on Type cycles to it, Port is skipped
+        // connections[0] = docker, connections[1] = sftp
+        assert_eq!(app.connections[1], PathBuf::from("sftp://me@host"));
+        // Kubernetes: Space on Type cycles to it, Port is skipped
         key(&mut app, KeyCode::Insert);
         key(&mut app, KeyCode::Up);
         for _ in 0..3 {
@@ -282,7 +325,8 @@ mod tests {
         key(&mut app, KeyCode::Down);
         type_keys(&mut app, "srv");
         key(&mut app, KeyCode::Enter);
-        assert_eq!(app.connections[1], PathBuf::from("docker://web/srv"));
+        // connections[0] = docker, connections[1] = kube test, connections[2] = sftp
+        assert_eq!(app.connections[2], PathBuf::from("kube://default/web/srv"));
         // a whole URL in Host, spread over the fields when leaving it
         key(&mut app, KeyCode::Insert);
         type_keys(&mut app, "ftp://x@y:2121/d");
@@ -292,19 +336,46 @@ mod tests {
         };
         assert_eq!(f.scheme(), tc_remote::Scheme::Ftp);
         key(&mut app, KeyCode::Enter);
-        assert_eq!(app.connections[2], PathBuf::from("ftp://x@y:2121/d"));
+        // connections: [docker, sftp, kube-test, ftp]
+        assert_eq!(app.connections[3], PathBuf::from("ftp://x@y:2121/d"));
         // empty host: error, stays in the form
         key(&mut app, KeyCode::Insert);
         key(&mut app, KeyCode::Enter);
         assert!(matches!(&app.mode, Mode::ConnEdit(f) if f.error.is_some()));
-        assert_eq!(app.connections.len(), 3);
+        assert_eq!(app.connections.len(), 4);
         key(&mut app, KeyCode::Esc);
         assert!(matches!(app.mode, Mode::Connections(_)));
-        for _ in 0..3 {
+        for _ in 0..4 {
             key(&mut app, KeyCode::Delete);
         }
         assert!(app.connections.is_empty());
         key(&mut app, KeyCode::Esc);
         assert!(matches!(app.mode, Mode::Normal));
+    }
+
+    #[test]
+    fn container_discovery_merges_without_duplicates() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut app = two_panels(dir.path(), dir.path());
+        app.connections = vec![PathBuf::from("sftp://host"), PathBuf::from("docker://web")];
+        app.mode = Mode::Connections(1);
+        let (tx, rx) = std::sync::mpsc::channel();
+        app.container_job = Some(rx);
+        tx.send(vec![
+            PathBuf::from("docker://web"),
+            PathBuf::from("podman://box"),
+        ])
+        .unwrap();
+        app.containers_tick();
+        assert_eq!(
+            app.connections,
+            [
+                PathBuf::from("sftp://host"),
+                PathBuf::from("docker://web"),
+                PathBuf::from("podman://box"),
+            ]
+        );
+        assert!(app.container_job.is_none());
+        assert!(matches!(app.mode, Mode::Connections(1)));
     }
 }

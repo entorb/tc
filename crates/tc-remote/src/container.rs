@@ -5,7 +5,7 @@
 use std::ffi::{OsStr, OsString};
 use std::io::{ErrorKind, Read, Write};
 use std::process::{Child, Command, Output, Stdio};
-use std::time::{Duration, SystemTime};
+use std::time::{Duration, Instant, SystemTime};
 
 use tc_core::panel::Entry;
 use tc_core::vfs::{Remote, sh_quote};
@@ -144,6 +144,68 @@ fn failed(what: &str, out: &Output) -> Result<()> {
     Err(Error::Remote(format!("{what}: {msg}")))
 }
 
+fn read_output(
+    job: Option<std::thread::JoinHandle<std::io::Result<Vec<u8>>>>,
+) -> std::io::Result<Vec<u8>> {
+    match job {
+        Some(job) => job
+            .join()
+            .map_err(|_| std::io::Error::other("output reader failed"))?,
+        None => Ok(Vec::new()),
+    }
+}
+
+/// Run a command with drained pipes; kill and reap it when `timeout` expires.
+fn output_timeout(c: &mut Command, timeout: Duration) -> std::io::Result<Output> {
+    let mut child = c.stdout(Stdio::piped()).stderr(Stdio::piped()).spawn()?;
+    let stdout = child.stdout.take().map(|mut out| {
+        std::thread::spawn(move || {
+            let mut buf = Vec::new();
+            out.read_to_end(&mut buf).map(|_| buf)
+        })
+    });
+    let stderr = child.stderr.take().map(|mut out| {
+        std::thread::spawn(move || {
+            let mut buf = Vec::new();
+            out.read_to_end(&mut buf).map(|_| buf)
+        })
+    });
+    let start = Instant::now();
+    let timed_out = loop {
+        match child.try_wait() {
+            Ok(Some(_)) => break false,
+            Ok(None) => {}
+            Err(e) => {
+                let _ = child.kill();
+                let _ = child.wait();
+                return Err(e);
+            }
+        }
+        if start.elapsed() >= timeout {
+            if let Err(e) = child.kill() {
+                let _ = child.wait();
+                return Err(e);
+            }
+            break true;
+        }
+        std::thread::sleep(Duration::from_millis(10));
+    };
+    let status = child.wait()?;
+    let stdout = read_output(stdout)?;
+    let stderr = read_output(stderr)?;
+    if timed_out {
+        return Err(std::io::Error::new(
+            ErrorKind::TimedOut,
+            "command timed out",
+        ));
+    }
+    Ok(Output {
+        status,
+        stdout,
+        stderr,
+    })
+}
+
 /// A running container the connection form offers.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Pick {
@@ -179,7 +241,8 @@ pub fn running(scheme: Scheme) -> Result<Vec<Pick>> {
     let mut c = Command::new(prog);
     c.args(args).stdin(Stdio::null());
     no_window(&mut c);
-    let out = c.output().map_err(|e| spawn_err(prog.as_ref(), &e))?;
+    let out =
+        output_timeout(&mut c, Duration::from_secs(5)).map_err(|e| spawn_err(prog.as_ref(), &e))?;
     failed(prog, &out)?;
     let text = String::from_utf8_lossy(&out.stdout);
     let mut picks = if scheme == Scheme::Kube {
@@ -591,6 +654,20 @@ mod tests {
             ]
         );
         assert_eq!(pods[1].label, "prod/api-1   sidecar");
+    }
+
+    #[test]
+    fn output_timeout_kills_child() {
+        const CHILD: &str = "TC_TEST_TIMEOUT_CHILD";
+        if std::env::var_os(CHILD).is_some() {
+            std::thread::sleep(Duration::from_secs(30));
+            return;
+        }
+        let mut c = Command::new(std::env::current_exe().unwrap());
+        c.args(["--exact", "container::tests::output_timeout_kills_child"])
+            .env(CHILD, "1");
+        let e = output_timeout(&mut c, Duration::from_millis(50)).unwrap_err();
+        assert_eq!(e.kind(), ErrorKind::TimedOut);
     }
 
     #[test]
