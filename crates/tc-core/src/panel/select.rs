@@ -154,6 +154,18 @@ impl Panel {
         self.sel_sum.set(None);
     }
 
+    /// Select every visible entry but ".." (like [`Panel::select_all`]); when all of them are
+    /// already selected, unselect all.
+    pub fn toggle_select_all(&mut self) {
+        let mut names = self.entries.iter().filter(|e| !e.is_parent()).peekable();
+        let all = names.peek().is_some() && names.all(|e| self.selected.contains(&e.name));
+        if all {
+            self.unselect_all();
+        } else {
+            self.select_all();
+        }
+    }
+
     /// Drop the selection; [`Panel::restore_selection`] brings it back.
     pub fn unselect_all(&mut self) {
         if !self.selected.is_empty() {
@@ -313,5 +325,59 @@ mod tests {
         }
         assert!(p.restore_selection());
         assert_eq!(p.targets(), [p.path().join("a.rs"), p.path().join("b.RS")]);
+    }
+
+    #[test]
+    fn toggle_select_all_selects_until_all_selected_then_unselects() {
+        let tmp = tempfile::tempdir().unwrap();
+        for n in ["a", "b", "c"] {
+            fs::write(tmp.path().join(n), "").unwrap();
+        }
+        fs::create_dir(tmp.path().join("d")).unwrap();
+        let mut p = Panel::open(tmp.path()).unwrap();
+        assert_eq!(p.selection_info().0, 0);
+        p.toggle_select_all();
+        assert_eq!(p.selection_info().0, 4); // files and dirs, never ".."
+        assert!(
+            p.entries()
+                .iter()
+                .filter(|e| !e.is_parent())
+                .all(|e| p.is_selected(e))
+        );
+        p.toggle_select_all();
+        assert_eq!(p.selection_info().0, 0);
+        assert!(p.restore_selection()); // unselect-all saved the dropped selection
+        assert_eq!(p.selection_info().0, 4);
+
+        // partial selection -> selects all, then unselects all
+        p.unselect_all();
+        p.toggle_select(); // ".." skipped
+        p.toggle_select(); // first entry marked
+        assert_eq!(p.selection_info().0, 1);
+        p.toggle_select_all();
+        assert_eq!(p.selection_info().0, 4);
+        p.toggle_select_all();
+        assert_eq!(p.selection_info().0, 0);
+
+        // with a filter active, "all" means all visible entries
+        p.apply_filter(EntryFilter::by_name("a"));
+        p.toggle_select_all();
+        assert_eq!(p.selection_info().0, 1);
+        p.toggle_select_all();
+        assert_eq!(p.selection_info().0, 0);
+        p.apply_filter(EntryFilter::default());
+
+        // only ".." in a directory: nothing selected, never unselects anything
+        let empty = tmp.path().join("empty");
+        fs::create_dir(&empty).unwrap();
+        p.go(empty).unwrap();
+        while p.loading().is_some() {
+            if let Some(r) = p.wait(std::time::Duration::from_secs(5)) {
+                r.unwrap();
+            }
+        }
+        assert!(p.entries().iter().all(Entry::is_parent));
+        p.toggle_select_all();
+        assert_eq!(p.selection_info().0, 0);
     }
 }

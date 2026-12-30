@@ -759,7 +759,7 @@ impl App {
                 self.mode = Mode::Top(Box::new(Top::new(r)));
             }
             KeyCode::Char('y') => self.compare_open(),
-            KeyCode::Char('a') => self.panels[self.active].select_all(),
+            KeyCode::Char('a') => self.panels[self.active].toggle_select_all(),
             KeyCode::Char('A') => self.panels[self.active].unselect_all(),
             KeyCode::Char('R') => {
                 if !self.panels[self.active].restore_selection() {

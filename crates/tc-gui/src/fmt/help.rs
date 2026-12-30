@@ -926,7 +926,7 @@ pub fn key_help(help: &str, label: &str) -> String {
 
 #[cfg(test)]
 mod tests {
-    use super::{help_filter, help_line, HelpLine};
+    use super::{HelpLine, help_filter, help_line};
 
     #[test]
     fn help_lines_split_and_filter_by_entry() {

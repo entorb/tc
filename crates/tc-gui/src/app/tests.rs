@@ -1,10 +1,10 @@
 use super::menu::{
-    Footer, DB_FOOTER, EDIT_FOOTER, FIND_FORM_FOOTER, FORM_FOOTER, FOUND_FOOTER, NCDU_SHIFT,
+    DB_FOOTER, EDIT_FOOTER, FIND_FORM_FOOTER, FORM_FOOTER, FOUND_FOOTER, Footer, NCDU_SHIFT,
     RENAME_FOOTER, SETTINGS_FOOTER, SHIFT_FOOTER, SYNC_FOOTER, VIEW_FOOTER,
 };
 use super::*;
-use crate::fmt;
 use crate::KeyModifiers;
+use crate::fmt;
 
 pub(super) fn key(app: &mut App, code: KeyCode) {
     app.on_key(KeyEvent::new(code, KeyModifiers::NONE));
@@ -575,10 +575,12 @@ fn shift_f3_creates_file_in_internal_editor_and_shift_f4_edits_externally() {
     app.tick();
     settle(&mut app);
     assert!(app.edit_remote.is_none());
-    assert!(app.panels[1]
-        .entries()
-        .iter()
-        .any(|e| e.name == "created.txt"));
+    assert!(
+        app.panels[1]
+            .entries()
+            .iter()
+            .any(|e| e.name == "created.txt")
+    );
 
     // Existing remote file opened without truncating; save uploads back to the remote
     with(&mut app, KeyCode::F(3), KeyModifiers::SHIFT);
