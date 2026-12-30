@@ -49,8 +49,39 @@ fn system_text() -> Option<String> {
 }
 
 fn main() -> anyhow::Result<()> {
+    #[cfg(target_os = "macos")]
+    fix_macos_path();
     let _crash = crash::init();
     run().inspect_err(|e| report(&format!("{e:#}")))
+}
+
+/// macOS `launchd` starts `.app` bundles with `PATH=/usr/bin:/bin:/usr/sbin:/sbin`; append
+/// Homebrew and Docker Desktop CLI dirs so `docker` / `podman` / `kubectl` resolve by name.
+#[cfg(target_os = "macos")]
+fn fix_macos_path() {
+    let mut extra = vec![
+        std::path::PathBuf::from("/opt/homebrew/bin"),
+        std::path::PathBuf::from("/usr/local/bin"),
+    ];
+    if let Some(home) = std::env::var_os("HOME") {
+        extra.push(std::path::PathBuf::from(home).join(".docker/bin"));
+    }
+    let current = std::env::var_os("PATH").unwrap_or_default();
+    let path = path_with_dirs(&current, &extra);
+    // SAFETY: runs first in main, before crash::init or workers spawn threads (std safety doc).
+    unsafe { std::env::set_var("PATH", path) }
+}
+
+/// `path` with existing `extra` dirs not already listed appended (existing `PATH` order kept).
+#[cfg(any(target_os = "macos", test))]
+fn path_with_dirs(path: &std::ffi::OsStr, extra: &[std::path::PathBuf]) -> std::ffi::OsString {
+    let mut dirs: Vec<std::path::PathBuf> = std::env::split_paths(path).collect();
+    for dir in extra {
+        if dir.is_dir() && !dirs.contains(dir) {
+            dirs.push(dir.clone());
+        }
+    }
+    std::env::join_paths(dirs).unwrap_or_else(|_| path.to_os_string())
 }
 
 fn run() -> anyhow::Result<()> {
@@ -317,7 +348,7 @@ fn floppy_icon() -> egui::IconData {
 
 #[cfg(test)]
 mod tests {
-    use super::{Duration, MOUSE_FRAME, egui, frame_gap};
+    use super::{Duration, MOUSE_FRAME, egui, frame_gap, path_with_dirs};
 
     /// Only plain mouse movement is slowed down: keys, clicks, drags and worker frames are not.
     #[test]
@@ -329,5 +360,28 @@ mod tests {
         assert!(frame_gap(&hover, true) <= short);
         assert!(frame_gap(&[], false) <= short);
         assert!(frame_gap(&[moved, egui::Event::Text("a".into())], false) <= short);
+    }
+
+    #[test]
+    fn path_with_dirs_appends_only_existing_missing_dirs() {
+        use std::path::PathBuf;
+
+        let tmp = tempfile::tempdir().unwrap();
+        let bin = tmp.path().join("bin");
+        let brew = tmp.path().join("opt/homebrew/bin");
+        let docker = tmp.path().join(".docker/bin");
+        for d in [&bin, &brew, &docker] {
+            std::fs::create_dir_all(d).unwrap();
+        }
+        let current = std::env::join_paths([&bin, &brew]).unwrap();
+        let extra = vec![
+            brew.clone(),
+            brew.join(""),
+            docker.clone(),
+            tmp.path().join("missing"),
+        ];
+        let merged = path_with_dirs(&current, &extra);
+        let got: Vec<PathBuf> = std::env::split_paths(&merged).collect();
+        assert_eq!(got, vec![bin, brew, docker]);
     }
 }
