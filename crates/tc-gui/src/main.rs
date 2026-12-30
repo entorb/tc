@@ -66,22 +66,28 @@ fn fix_macos_path() {
     if let Some(home) = std::env::var_os("HOME") {
         extra.push(std::path::PathBuf::from(home).join(".docker/bin"));
     }
-    let current = std::env::var_os("PATH").unwrap_or_default();
-    let path = path_with_dirs(&current, &extra);
+    let current = std::env::var_os("PATH");
+    let path = path_with_dirs(current.as_deref(), &extra);
     // SAFETY: runs first in main, before crash::init or workers spawn threads (std safety doc).
     unsafe { std::env::set_var("PATH", path) }
 }
 
 /// `path` with existing `extra` dirs not already listed appended (existing `PATH` order kept).
+/// `None` (`PATH` unset) starts from the system default; an explicit `PATH` (even empty) is kept.
 #[cfg(any(target_os = "macos", test))]
-fn path_with_dirs(path: &std::ffi::OsStr, extra: &[std::path::PathBuf]) -> std::ffi::OsString {
-    let mut dirs: Vec<std::path::PathBuf> = std::env::split_paths(path).collect();
+fn path_with_dirs(
+    path: Option<&std::ffi::OsStr>,
+    extra: &[std::path::PathBuf],
+) -> std::ffi::OsString {
+    const DEFAULT: &str = "/usr/bin:/bin:/usr/sbin:/sbin";
+    let current = path.unwrap_or_else(|| std::ffi::OsStr::new(DEFAULT));
+    let mut dirs: Vec<std::path::PathBuf> = std::env::split_paths(current).collect();
     for dir in extra {
         if dir.is_dir() && !dirs.contains(dir) {
             dirs.push(dir.clone());
         }
     }
-    std::env::join_paths(dirs).unwrap_or_else(|_| path.to_os_string())
+    std::env::join_paths(dirs).unwrap_or_else(|_| current.to_os_string())
 }
 
 fn run() -> anyhow::Result<()> {
@@ -380,8 +386,35 @@ mod tests {
             docker.clone(),
             tmp.path().join("missing"),
         ];
-        let merged = path_with_dirs(&current, &extra);
+        let merged = path_with_dirs(Some(&current), &extra);
         let got: Vec<PathBuf> = std::env::split_paths(&merged).collect();
         assert_eq!(got, vec![bin, brew, docker]);
+    }
+
+    #[test]
+    fn path_with_dirs_unset_uses_system_dirs_explicit_path_kept() {
+        use std::path::PathBuf;
+
+        let tmp = tempfile::tempdir().unwrap();
+        let extra = vec![tmp.path().join("homebrew-bin")];
+        std::fs::create_dir(&extra[0]).unwrap();
+
+        let merged = path_with_dirs(None, &extra);
+        let got: Vec<PathBuf> = std::env::split_paths(&merged).collect();
+        assert_eq!(
+            got,
+            [
+                PathBuf::from("/usr/bin"),
+                PathBuf::from("/bin"),
+                PathBuf::from("/usr/sbin"),
+                PathBuf::from("/sbin"),
+                extra[0].clone(),
+            ]
+        );
+
+        // explicitly supplied PATH is not replaced by the default (even an empty one)
+        let custom = path_with_dirs(Some(std::ffi::OsStr::new("/custom/bin")), &extra);
+        let got: Vec<PathBuf> = std::env::split_paths(&custom).collect();
+        assert_eq!(got, [PathBuf::from("/custom/bin"), extra[0].clone()]);
     }
 }
