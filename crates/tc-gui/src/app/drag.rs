@@ -78,6 +78,8 @@ impl App {
             return;
         }
         let to = &self.panels[i];
+        let trimmed = super::widgets::trim_file_name(text);
+        let text = trimmed.as_str();
         let jobs = transfer_jobs(targets, &to.path().join(text), text);
         let sides = (Side::Local, to.side());
         self.spawn_xfer(Op::Copy.verb(), sides.clone(), move |c, ask| {

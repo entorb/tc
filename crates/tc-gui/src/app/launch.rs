@@ -111,6 +111,7 @@ impl App {
     /// Create `name` unless it exists (never truncates), then edit it in the internal editor.
     /// Remote: touch remotely, edit a local temp copy (like F4) and upload on save.
     pub(super) fn new_file(&mut self, name: &str) {
+        let name = name.trim();
         if name.is_empty() {
             return;
         }

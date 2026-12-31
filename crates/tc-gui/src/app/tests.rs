@@ -111,6 +111,73 @@ fn space_on_dir_calculates_size() {
 }
 
 #[test]
+fn create_prompts_trim_outer_filename_whitespace() {
+    use tc_core::vfs::Remote as _;
+    let dir = tempfile::tempdir().unwrap();
+    std::fs::create_dir(dir.path().join(" dir ")).unwrap();
+    std::fs::write(dir.path().join("src.txt"), "body").unwrap();
+    let mut app = two_panels(dir.path(), dir.path());
+    settle(&mut app);
+
+    with(&mut app, KeyCode::F(3), KeyModifiers::SHIFT);
+    let raw = " \t\u{2003}  note.txt \u{00a0} ";
+    app.set_line(raw.into(), 0);
+    key(&mut app, KeyCode::Enter);
+    wait(&mut app);
+    assert!(dir.path().join("note.txt").is_file());
+    assert!(matches!(app.mode, Mode::Edit { .. }));
+    assert_eq!(app.panels[0].current().unwrap().name, "note.txt");
+    key(&mut app, KeyCode::Esc);
+
+    key(&mut app, KeyCode::F(7));
+    app.set_line(" \t  folder\u{2003}  ".into(), 0);
+    key(&mut app, KeyCode::Enter);
+    assert!(dir.path().join("folder").is_dir());
+    assert_eq!(app.panels[0].current().unwrap().name, "folder");
+
+    let src_row = app.panels[0]
+        .entries()
+        .iter()
+        .position(|e| e.name == "src.txt")
+        .unwrap();
+    app.panels[0].set_cursor(src_row);
+    key(&mut app, KeyCode::F(5));
+    let parent = dir.path().join(" dir ");
+    let target = format!(
+        "{}{}  copied.txt\t ",
+        parent.display(),
+        std::path::MAIN_SEPARATOR
+    );
+    app.set_line(target, 0);
+    key(&mut app, KeyCode::Enter);
+    wait(&mut app);
+    assert_eq!(std::fs::read(parent.join("copied.txt")).unwrap(), b"body");
+    assert!(!parent.join("  copied.txt\t ").exists());
+
+    // Remote Shift+F3 and F7 trim before touching / mkdir.
+    let mem = tc_core::vfs::mem::Mem::new();
+    app.panels[1].open_remote(mem.clone(), "/".into()).unwrap();
+    settle(&mut app);
+    app.active = 1;
+    with(&mut app, KeyCode::F(3), KeyModifiers::SHIFT);
+    app.set_line("  remote.txt \u{2003}".into(), 0);
+    key(&mut app, KeyCode::Enter);
+    wait(&mut app);
+    assert_eq!(mem.get("/remote.txt").unwrap(), b"");
+    assert!(mem.get("/  remote.txt \u{2003}").is_none());
+    key(&mut app, KeyCode::Esc);
+    settle(&mut app);
+
+    key(&mut app, KeyCode::F(7));
+    app.set_line(" \t  rdir \u{2003} ".into(), 0);
+    key(&mut app, KeyCode::Enter);
+    wait(&mut app);
+    settle(&mut app);
+    assert!(mem.stat("/rdir").unwrap().is_some());
+    assert!(mem.stat("/  rdir \u{2003}").unwrap().is_none());
+}
+
+#[test]
 fn f10_quits_letters_start_quick_search() {
     let tmp = tempfile::tempdir().unwrap();
     for n in ["alpha", "quux"] {

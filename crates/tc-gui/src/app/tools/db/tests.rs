@@ -209,6 +209,18 @@ fn export_writes_csv_and_asks_before_replacing() {
             .unwrap()
             .starts_with("id,name")
     );
+
+    key(&mut app, KeyCode::F(5));
+    let padded = format!(
+        "{}{}  rows.csv\t ",
+        d.path().display(),
+        std::path::MAIN_SEPARATOR
+    );
+    app.set_line(padded, 0);
+    key(&mut app, KeyCode::Enter);
+    pump(&mut app);
+    assert!(d.path().join("rows.csv").is_file());
+    assert!(!d.path().join("  rows.csv\t ").exists());
 }
 
 #[test]

@@ -1,6 +1,6 @@
 //! Symbolic and hard links (F9 → File): the cursor entry linked into the other panel's directory.
 
-use super::{App, Mode, edit_key};
+use super::{App, Mode, edit_key, widgets::trim_file_name};
 use crate::{KeyCode, KeyEvent};
 use std::path::{Path, PathBuf};
 use tc_core::cmdline::LineEdit;
@@ -69,7 +69,8 @@ impl App {
     }
 
     fn link_make(&mut self, hard: bool, target: &str, link: &str) {
-        let (target, link) = (Path::new(target), PathBuf::from(link));
+        let target = Path::new(target);
+        let link = PathBuf::from(trim_file_name(link));
         // a bare name lands in the active directory
         let link = self.panels[self.active].path().join(link);
         let result = if hard {
@@ -115,5 +116,21 @@ mod tests {
         app.on_key(KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE));
         assert!(matches!(app.mode, Mode::Message(_)));
         assert_eq!(std::fs::read_link(&link).unwrap(), a.path().join("f"));
+
+        app.on_key(KeyEvent::new(KeyCode::Esc, KeyModifiers::NONE));
+        app.on_key(KeyEvent::new(KeyCode::Null, KeyModifiers::CONTROL));
+        app.on_key(KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE));
+        let padded = format!(
+            "{}{}  link2 \u{2003} ",
+            b.path().display(),
+            std::path::MAIN_SEPARATOR
+        );
+        app.set_line(padded, 0);
+        app.on_key(KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE));
+        assert_eq!(
+            std::fs::read_link(b.path().join("link2")).unwrap(),
+            a.path().join("f")
+        );
+        assert!(!b.path().join("  link2 \u{2003} ").exists());
     }
 }

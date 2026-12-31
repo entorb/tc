@@ -1,6 +1,6 @@
 //! Copy, move, delete and Ctrl+C / Ctrl+X / Ctrl+V of files: workers, conflicts, progress.
 
-use super::{App, Done, Mode, Op, READ_ONLY, edit_key, report};
+use super::{App, Done, Mode, Op, READ_ONLY, edit_key, report, widgets::trim_file_name};
 use crate::{KeyCode, KeyEvent};
 use std::borrow::Cow;
 use std::ffi::OsString;
@@ -157,7 +157,7 @@ impl Xfer {
         if let Some(text) = &mut self.rename {
             match code {
                 KeyCode::Enter => {
-                    let name = std::mem::take(&mut text.text);
+                    let name = text.text.trim().to_owned();
                     self.answer(Answer::Rename(name));
                 }
                 KeyCode::Esc => self.rename = None,
@@ -402,6 +402,8 @@ impl App {
     /// that path; several items, or a trailing separator, mean a directory.
     /// Runs in a worker; conflicts are put to the user through `Mode::Xfer`.
     pub(super) fn run(&mut self, op: Op, targets: &[PathBuf], text: &str) {
+        let trimmed = trim_file_name(text);
+        let text = trimmed.as_str();
         let src = self.active;
         let active = &self.panels[src];
         let to = if Path::new(text).has_root() {
@@ -560,6 +562,7 @@ impl App {
     }
 
     pub(super) fn mkdir(&mut self, name: &str) {
+        let name = name.trim();
         let panel = &self.panels[self.active];
         let side = panel.side();
         if side.remote().is_some() {
@@ -790,6 +793,28 @@ mod tests {
             (read("a"), read("a2"), read("b")),
             ("old".into(), "new".into(), "new".into())
         );
+    }
+
+    #[test]
+    fn conflict_rename_trims_target_name() {
+        let left = tempfile::tempdir().unwrap();
+        let right = tempfile::tempdir().unwrap();
+        std::fs::write(left.path().join("a"), "new").unwrap();
+        std::fs::write(right.path().join("a"), "old").unwrap();
+        let mut app = two_panels(left.path(), right.path());
+        settle(&mut app);
+        key(&mut app, KeyCode::Down);
+        key(&mut app, KeyCode::F(5));
+        key(&mut app, KeyCode::Enter);
+        wait(&mut app);
+        key(&mut app, KeyCode::Char('r'));
+        app.set_line(" \t  a copy \u{2003} ".into(), 0);
+        key(&mut app, KeyCode::Enter);
+        wait(&mut app);
+        assert_eq!(std::fs::read(right.path().join("a copy")).unwrap(), b"new");
+        assert_eq!(std::fs::read(right.path().join("a")).unwrap(), b"old");
+        assert!(!right.path().join("  a copy \u{2003} ").exists());
+        assert!(matches!(app.mode, Mode::Normal));
     }
 
     #[test]

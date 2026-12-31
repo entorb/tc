@@ -2,7 +2,7 @@
 //! page by page, schema, the user's own SQL, filter, sort, copy and CSV export. Read-only;
 //! every query runs on the database's worker thread.
 
-use crate::app::widgets::list_step;
+use crate::app::widgets::{list_step, trim_file_name};
 use crate::app::{App, Ask, Filter, Mode};
 use crate::{KeyCode, KeyEvent, KeyModifiers};
 use std::path::{Path, PathBuf};
@@ -597,7 +597,7 @@ impl App {
             }
             _ if text.trim().is_empty() => Err("empty path".into()),
             _ => {
-                let target = PathBuf::from(text.trim());
+                let target = PathBuf::from(trim_file_name(text));
                 if target.exists() {
                     v.overwrite = Some(target);
                 } else {

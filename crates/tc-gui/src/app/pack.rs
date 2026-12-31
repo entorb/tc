@@ -402,6 +402,7 @@ fn initial_type_idx(single_file: bool, remembered: &str) -> usize {
 /// Base name before the chosen suffix is appended. Age `none` keeps full source names like
 /// `backup.zip` (only strips a typed `.age`); other types strip one archive ending.
 fn pack_base(raw: &str, none_age: bool) -> Result<String, String> {
+    let raw = raw.trim();
     if raw.is_empty() {
         return Err("File name is empty".into());
     }
@@ -416,10 +417,11 @@ fn pack_base(raw: &str, none_age: bool) -> Result<String, String> {
             None => raw.to_owned(),
         }
     };
+    let base = base.trim();
     if base.is_empty() || base == "." || base == ".." {
         return Err("File name is empty".into());
     }
-    Ok(base)
+    Ok(base.to_owned())
 }
 
 fn cycle_delta(len: usize, code: KeyCode) -> Option<usize> {
@@ -837,6 +839,7 @@ impl App {
 mod tests {
     use super::{
         ALL_TYPES, MULTI_TYPE_LABELS, PackClick, PackForm, TYPE_LABELS, is_known_pack_suffix,
+        pack_base,
     };
     use crate::app::tests::{key, settle, two_panels, wait, with};
     use crate::app::{App, Mode, Op};
@@ -1172,6 +1175,33 @@ mod tests {
     }
 
     #[test]
+    fn pack_trims_file_name_whitespace() {
+        assert_eq!(pack_base("  report.zip \t", false).unwrap(), "report");
+        assert_eq!(
+            pack_base(" \u{2003}my file .zip  ", false).unwrap(),
+            "my file"
+        );
+        assert_eq!(
+            pack_base("  backup.zip \u{2003}", true).unwrap(),
+            "backup.zip"
+        );
+        assert_eq!(pack_base("  note .age ", true).unwrap(), "note");
+        assert!(pack_base(" \t\u{2003} ", false).is_err());
+
+        let (src, dst) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+        std::fs::write(src.path().join("report.txt"), "x").unwrap();
+        let mut app = two_panels(src.path(), dst.path());
+        settle(&mut app);
+        cursor_on(&mut app, "report.txt");
+        alt_f5(&mut app);
+        app.set_line(" \t  my arc.zip \u{2003} ".into(), 0);
+        key(&mut app, KeyCode::Enter);
+        wait(&mut app);
+        assert!(matches!(app.mode, Mode::Normal));
+        assert!(dst.path().join("my arc.zip").is_file());
+    }
+
+    #[test]
     fn invalid_input_stays_in_dialog_with_error_and_writes_nothing() {
         let (src, dst) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
         std::fs::create_dir(src.path().join("d")).unwrap();
@@ -1180,7 +1210,16 @@ mod tests {
         settle(&mut app);
         cursor_on(&mut app, "d");
         alt_f5(&mut app);
-        for bad in ["", ".", "..", "../evil.zip", "a\\b", ".zip", "sub/name.tar"] {
+        for bad in [
+            "",
+            " \t\u{2003} ",
+            ".",
+            "..",
+            "../evil.zip",
+            "a\\b",
+            ".zip",
+            "sub/name.tar",
+        ] {
             app.set_line(bad.into(), bad.len());
             key(&mut app, KeyCode::Enter);
             assert!(

@@ -449,6 +449,18 @@ pub fn list_rows(rows: &[impl ListRow], filter: &Filter) -> Vec<usize> {
         .collect()
 }
 
+/// Trim whitespace at both ends of the last path component, leaving parent folders as typed.
+pub(super) fn trim_file_name(text: &str) -> String {
+    let s = text.trim_end();
+    let start = s.rfind(std::path::is_separator).map_or(0, |i| i + 1);
+    let tail = s[start..].trim_start();
+    if tail.len() == s.len() - start {
+        s.to_owned()
+    } else {
+        format!("{}{}", &s[..start], tail)
+    }
+}
+
 /// Filter and Up/Down keys of a path list; `sel` is a row of `rows`. True when `key` was used.
 pub(super) fn list_nav(
     filter: &mut Filter,
@@ -475,7 +487,20 @@ pub(super) fn list_nav(
 mod tests {
     use super::{
         KeyCode, KeyEvent, KeyModifiers, list_step, step_focus, tab_key, tab_of, tab_range,
+        trim_file_name,
     };
+
+    #[test]
+    fn trim_file_name_trims_only_last_component() {
+        assert_eq!(trim_file_name("  a.txt\u{2003} "), "a.txt");
+        assert_eq!(trim_file_name(" dir /  a.txt \t"), " dir /a.txt");
+        assert_eq!(trim_file_name("/tmp/  a.txt  "), "/tmp/a.txt");
+        assert_eq!(trim_file_name(" /tmp/  a.txt  "), " /tmp/a.txt");
+        assert_eq!(trim_file_name(" dir / "), " dir /");
+        assert_eq!(trim_file_name(" \u{2003} "), "");
+        #[cfg(windows)]
+        assert_eq!(trim_file_name(r"C:\ dir \  a.txt  "), r"C:\ dir \a.txt");
+    }
 
     #[test]
     fn list_step_clamps() {

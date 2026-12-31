@@ -157,6 +157,9 @@ Alt+F8          command line with the last command
 Ctrl+O          open a terminal in this directory (local panels only)
 
 == Files ==
+Typed target names (new file, pack, mkdir, copy/move target,
+link, conflict rename, CSV export) trim whitespace at both
+ends of the file name; parent folders stay as typed.
 F3              view (media: preview)
 Shift+F3        create a new file (asks the name) and edit it;
                 remote: creates empty file remotely (never
@@ -405,6 +408,7 @@ typed in File name is stripped once (in age none only a typed
 '\\' are refused, as are empty names and '.' or '..'. A name
 that would reopen as a different format (like a.tar.gz.age for
 age none, or a.tar.gz for single gz) is refused inline.
+Leading/trailing whitespace is trimmed.
 Folder: starts at the other panel's directory when that is a
 local folder, else this panel's. A relative Folder is taken
 relative to this panel's directory, an absolute one as is; it
@@ -575,7 +579,8 @@ Esc             back to the tables
 F2              run SQL (read-only: writes fail)
 F3              schema of the table (or the query text)
 F5              export rows as CSV (filter and sort applied);
-                asks before replacing a file
+                asks before replacing a file; file name's
+                leading/trailing whitespace trimmed
 Esc             stop a running query or export
 q / F10         close";
 pub const HELP_RENAME: &str = "\
@@ -738,6 +743,7 @@ o / Enter       overwrite this file
 s               skip this file
 n               overwrite only if the source is newer
 r               rename: type a new name for the target
+                (leading/trailing whitespace trimmed)
 O               overwrite all further conflicts
 S               skip all further conflicts
 N               newer-only for all further conflicts
