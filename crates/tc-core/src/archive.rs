@@ -1,5 +1,5 @@
-//! Read-only archive browsing: zip (incl. `.jar`, `.apk`), tar (plain, gz, bz2, xz, zst), 7z, rar,
-//! cab, deb, rpm and single `.gz`, `.bz2`, `.xz`, `.zst`, `.lz4`, `.br` files.
+//! Read-only archive browsing: zip (incl. `.jar`, `.apk`, office `.docx`/`.xlsx`/`.pptx`/`.odt`/`.ods`/`.odp`),
+//! tar (plain, gz, bz2, xz, zst), 7z, rar, cab, deb, rpm and single `.gz`, `.bz2`, `.xz`, `.zst`, `.lz4`, `.br` files.
 //!
 //! The entry list is read once; file data is only streamed out on demand. Entry names are
 //! sanitized when listed (absolute paths and `..` are dropped), only regular files and
@@ -65,7 +65,7 @@ pub enum Format {
 }
 
 /// Archive name endings, longest first where one ends another (`.tar.gz` before `.gz`).
-const SUFFIXES: [(&str, Format); 27] = [
+const SUFFIXES: [(&str, Format); 33] = [
     (".tar.gz.age", Format::TarAge(Codec::Gz)),
     (".tar.xz.age", Format::TarAge(Codec::Xz)),
     (".age", Format::SingleAge),
@@ -93,7 +93,24 @@ const SUFFIXES: [(&str, Format); 27] = [
     (".rpm", Format::Rpm),
     (".jar", Format::Zip),
     (".apk", Format::Zip),
+    (".docx", Format::Zip),
+    (".xlsx", Format::Zip),
+    (".pptx", Format::Zip),
+    (".odt", Format::Zip),
+    (".ods", Format::Zip),
+    (".odp", Format::Zip),
 ];
+
+/// ZIP-based office suffixes (without dot): colored as archives, browsed with Right; Enter
+/// still opens the desktop application. Legacy `.doc`/`.xls`/`.ppt` are OLE, not zip.
+pub const OFFICE_ZIP_EXTS: [&str; 6] = ["docx", "xlsx", "pptx", "odt", "ods", "odp"];
+
+/// Whether `path` has a ZIP-based office extension (`.docx` etc.).
+pub fn is_office_zip(path: &Path) -> bool {
+    path.extension()
+        .and_then(std::ffi::OsStr::to_str)
+        .is_some_and(|e| OFFICE_ZIP_EXTS.iter().any(|x| e.eq_ignore_ascii_case(x)))
+}
 
 impl Format {
     /// By file name extension.
@@ -112,14 +129,19 @@ impl Format {
     }
 
     /// Whether `pack` can create archives of this format (the rest are read-only).
-    pub fn can_pack(self) -> bool {
+    pub const fn can_pack(self) -> bool {
         match self {
-            Format::Zip | Format::SingleAge => true,
+            Format::Zip | Format::SingleAge | Format::SevenZ => true,
             Format::Tar(c) | Format::Single(c) | Format::TarAge(c) => {
                 matches!(c, Codec::None | Codec::Gz | Codec::Bz2 | Codec::Xz)
             }
-            Format::Rar | Format::SevenZ | Format::Cab | Format::Deb | Format::Rpm => false,
+            Format::Rar | Format::Cab | Format::Deb | Format::Rpm => false,
         }
+    }
+
+    /// Whether `pack` can encrypt archives of this format with a password (`zip` AES-256, `7z` AES-256).
+    pub const fn can_pack_password(self) -> bool {
+        matches!(self, Format::Zip | Format::SevenZ)
     }
 }
 
@@ -343,6 +365,125 @@ fn write_file(
     res
 }
 
+fn map_zip_err(e: zip::result::ZipError) -> Error {
+    match e {
+        zip::result::ZipError::InvalidPassword => Error::BadPassword,
+        zip::result::ZipError::UnsupportedArchive(m)
+            if m == zip::result::ZipError::PASSWORD_REQUIRED =>
+        {
+            Error::PasswordRequired
+        }
+        other => err(other),
+    }
+}
+
+fn open_zip(file: &Path) -> Result<zip::ZipArchive<BufReader<File>>> {
+    let f = ops::open_regular(file).map_err(io_err(file))?;
+    zip::ZipArchive::new(BufReader::new(f)).map_err(map_zip_err)
+}
+
+fn zip_needs_password(file: &Path, cancel: &AtomicBool) -> Result<bool> {
+    let mut z = open_zip(file)?;
+    for i in 0..z.len() {
+        if cancel.load(Ordering::Relaxed) {
+            return Err(Error::Cancelled);
+        }
+        if z.by_index_raw(i).map_err(map_zip_err)?.encrypted() {
+            return Ok(true);
+        }
+    }
+    Ok(false)
+}
+
+/// Streams up to `limit` bytes to EOF (when entry fits), where Crc32Reader / AES HMAC runs;
+/// a failure here is a wrong password or corrupt payload, reported as BadPassword for retry.
+fn verify_zip_stream(r: &mut impl Read, limit: u64, cancel: &AtomicBool) -> Result<()> {
+    let mut buf = [0u8; 64 * 1024];
+    let mut left = limit;
+    while left > 0 {
+        if cancel.load(Ordering::Relaxed) {
+            return Err(Error::Cancelled);
+        }
+        let max = usize::try_from(left).unwrap_or(buf.len()).min(buf.len());
+        match r.read(&mut buf[..max]) {
+            Ok(0) => break,
+            Ok(n) => left -= n as u64,
+            Err(_) => {
+                return Err(if cancel.load(Ordering::Relaxed) {
+                    Error::Cancelled
+                } else {
+                    Error::BadPassword
+                });
+            }
+        }
+    }
+    Ok(())
+}
+
+fn verify_zip_password(file: &Path, password: &[u8], cancel: &AtomicBool) -> Result<()> {
+    const VERIFY_ENTRIES: usize = 32;
+    const VERIFY_CAP: u64 = 8 * 1024 * 1024;
+    let mut z = open_zip(file)?;
+    let mut enc = Vec::new();
+    for i in 0..z.len() {
+        if cancel.load(Ordering::Relaxed) {
+            return Err(Error::Cancelled);
+        }
+        let e = z.by_index_raw(i).map_err(map_zip_err)?;
+        if e.encrypted() {
+            enc.push((i, e.is_dir(), e.size()));
+        }
+    }
+    if enc.is_empty() {
+        return Ok(());
+    }
+    // ZipCrypto header byte has a 1/256 false-positive chance; opening several entries plus
+    // reading the smallest file entry to EOF (CRC32 / HMAC check) catches wrong passwords.
+    for &(i, _, _) in enc.iter().take(VERIFY_ENTRIES) {
+        if cancel.load(Ordering::Relaxed) {
+            return Err(Error::Cancelled);
+        }
+        drop(z.by_index_decrypt(i, password).map_err(map_zip_err)?);
+    }
+    let best = enc
+        .iter()
+        .filter(|(_, dir, _)| !dir)
+        .min_by_key(|(_, _, size)| *size)
+        .or_else(|| enc.iter().min_by_key(|(_, _, size)| *size))
+        .map(|(i, _, _)| *i);
+    if let Some(i) = best {
+        let mut r = z.by_index_decrypt(i, password).map_err(map_zip_err)?;
+        verify_zip_stream(&mut r, VERIFY_CAP, cancel)?;
+    }
+    Ok(())
+}
+
+fn extract_zip(
+    a: &Archive,
+    files: &HashMap<usize, (PathBuf, &Item)>,
+    limit: u64,
+    progress: &AtomicU64,
+    cancel: &AtomicBool,
+) -> Result<()> {
+    let mut z = open_zip(&a.file)?;
+    let pw = a.password.as_deref().map(|p| p.0.as_slice());
+    let mut order: Vec<_> = files.keys().copied().collect();
+    order.sort_unstable();
+    for i in order {
+        if cancel.load(Ordering::Relaxed) {
+            return Err(Error::Cancelled);
+        }
+        // zip discards `password` for unencrypted entries, so mixed zips work in one pass.
+        let mut r = match pw {
+            Some(pw) => z.by_index_decrypt(i, pw).map_err(map_zip_err)?,
+            None => z.by_index(i).map_err(map_zip_err)?,
+        };
+        let (target, it) = &files[&i];
+        write_file(&mut r, target, it.modified, limit, progress, cancel)?;
+    }
+    Ok(())
+}
+
 fn decode<'a>(codec: Codec, f: BufReader<impl Read + 'a>) -> Box<dyn Read + 'a> {
     match codec {
         Codec::None => Box::new(f),
@@ -446,8 +587,8 @@ impl Archive {
     }
 
     /// Like [`Archive::open`], with `identities` for `.age` and a UTF-8 `password` for
-    /// password-protected `.rar` / `.7z`. The password is kept in memory only (wiped on drop),
-    /// reused for later extraction of entries from this archive, and redacted from `Debug`.
+    /// password-protected `.zip` / `.rar` / `.7z`. The password is kept in memory only (wiped
+    /// on drop), reused for later extraction of entries from this archive, and redacted from `Debug`.
     pub fn open_with_keys(
         file: &Path,
         identities: Option<Arc<AgeIdentities>>,
@@ -471,25 +612,27 @@ impl Archive {
         Ok(a)
     }
 
-    /// Whether `.rar` or `.7z` `file` needs a password to open or to read some entries.
+    /// Whether `.zip`, `.rar` or `.7z` `file` needs a password to open or to read some entries.
     pub fn needs_password(file: &Path, cancel: &AtomicBool) -> Result<bool> {
         if cancel.load(Ordering::Relaxed) {
             return Err(Error::Cancelled);
         }
         match Format::detect(file) {
+            Some(Format::Zip) => zip_needs_password(file, cancel),
             Some(Format::SevenZ) => sevenz::needs_password(file, cancel),
             Some(Format::Rar) => rar::needs_password(file, cancel),
             _ => Ok(false),
         }
     }
 
-    /// Checks a password for `.rar` or `.7z` `file` (bounded work: headers plus at most
+    /// Checks a password for `.zip`, `.rar` or `.7z` `file` (bounded work: headers plus at most
     /// part of one encrypted member). Returns `Error::BadPassword` when it does not fit.
     pub fn verify_password(file: &Path, password: &[u8], cancel: &AtomicBool) -> Result<()> {
         if cancel.load(Ordering::Relaxed) {
             return Err(Error::Cancelled);
         }
         match Format::detect(file) {
+            Some(Format::Zip) => verify_zip_password(file, password, cancel),
             Some(Format::SevenZ) => sevenz::verify_password(file, password, cancel),
             Some(Format::Rar) => rar::verify_password(file, password, cancel),
             _ => Ok(()),
@@ -526,8 +669,7 @@ impl Archive {
     }
 
     fn list_zip(&self) -> Result<Vec<Item>> {
-        let f = File::open(&self.file).map_err(io_err(&self.file))?;
-        let mut z = zip::ZipArchive::new(BufReader::new(f)).map_err(err)?;
+        let mut z = open_zip(&self.file)?;
         let mut items = Vec::with_capacity(z.len());
         for index in 0..z.len() {
             let e = z.by_index_raw(index).map_err(err)?;
@@ -676,15 +818,7 @@ impl Archive {
         };
         let sink = AtomicU64::new(0);
         match self.format {
-            Format::Zip => {
-                let f = File::open(&self.file).map_err(io_err(&self.file))?;
-                let mut z = zip::ZipArchive::new(BufReader::new(f)).map_err(err)?;
-                let mut order: Vec<_> = files.keys().copied().collect();
-                order.sort_unstable();
-                for i in order {
-                    put(&mut z.by_index(i).map_err(err)?, &files[&i])?;
-                }
-            }
+            Format::Zip => extract_zip(self, files, limit, progress, cancel)?,
             Format::Tar(c) | Format::TarAge(c) => {
                 extract_tar_into(self.stream(c, &sink)?, files, limit, progress, cancel)?;
             }
@@ -992,6 +1126,14 @@ mod extra_format_tests {
         assert_eq!(d("x.rpm"), Some(Format::Rpm));
         assert_eq!(d("x.jar"), Some(Format::Zip));
         assert_eq!(d("x.apk"), Some(Format::Zip));
+        for ext in OFFICE_ZIP_EXTS {
+            let name = format!("Report.{ext}");
+            assert_eq!(d(&name), Some(Format::Zip), "{name}");
+            assert!(is_office_zip(Path::new(&name)), "{name}");
+        }
+        assert!(!is_office_zip(Path::new("a.doc")));
+        assert!(!is_office_zip(Path::new("a.xls")));
+        assert!(!is_office_zip(Path::new("a.zip")));
         let s = |n: &str| Format::stem(Path::new(n));
         assert_eq!(s("a.tar.zst").as_deref(), Some("a"));
         assert_eq!(s("a.tzst").as_deref(), Some("a"));
@@ -999,6 +1141,7 @@ mod extra_format_tests {
 
         for ok in [
             Format::Zip,
+            Format::SevenZ,
             Format::Tar(Codec::None),
             Format::Tar(Codec::Gz),
             Format::Tar(Codec::Bz2),
@@ -1011,7 +1154,6 @@ mod extra_format_tests {
         }
         for ro in [
             Format::Rar,
-            Format::SevenZ,
             Format::Cab,
             Format::Deb,
             Format::Rpm,
@@ -1034,7 +1176,6 @@ mod extra_format_tests {
         fs::write(&src, b"hello").unwrap();
         let formats = [
             Format::Rar,
-            Format::SevenZ,
             Format::Cab,
             Format::Deb,
             Format::Rpm,

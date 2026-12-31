@@ -24,7 +24,7 @@ pub(super) fn line_edit(ui: &mut Ui, l: &LineEdit) {
 /// and runs its per-key side effects. Enter, Esc, Tab, arrows up/down and F-keys stay with the
 /// app: they are hidden from the field. The field takes keys one frame after it appeared
 /// (`field_active`), so the key that opened a prompt is not typed into it.
-/// `focused`: the field has egui focus (caret, IME window); else a click on it reports `clicked`.
+/// `focused`: the field wants app focus; a `secret` field never owns egui focus, edits or slots.
 pub(super) fn text_box(ui: &mut Ui, l: &LineEdit, focused: bool) -> egui::Response {
     let ctx = ui.ctx().clone();
     let id = ui.next_auto_id();
@@ -45,7 +45,7 @@ pub(super) fn text_box(ui: &mut Ui, l: &LineEdit, focused: bool) -> egui::Respon
         state.cursor.set_char_range(Some(one));
         TextEdit::store_state(&ctx, id, state);
     }
-    if focused {
+    if own {
         ctx.memory_mut(|m| m.request_focus(id));
     }
     let mut text = l.text.clone();
@@ -56,11 +56,11 @@ pub(super) fn text_box(ui: &mut Ui, l: &LineEdit, focused: bool) -> egui::Respon
     let out = filter_events(ui, active, |ui| edit.show(ui));
     let r = out.response.response;
     ctx.data_mut(|d| d.insert_temp(seen_id, text.clone()));
-    if !focused && r.has_focus() {
+    if !own && r.has_focus() {
         r.surrender_focus();
     }
     // hand typing and mouse caret to the app (see `apply_field`)
-    if focused
+    if own
         && let Some(c) = out.state.cursor.char_range()
         && (text != l.text || c.primary.index.0 != caret)
     {

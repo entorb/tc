@@ -724,6 +724,12 @@ fn pack_fields(ui: &mut Ui, form: &PackForm) -> Option<FormAct> {
                 a = a.or(pack_level_row(ui, form));
                 ui.end_row();
             }
+            a = a.or(pack_password_check_row(ui, form));
+            ui.end_row();
+            if form.password {
+                a = a.or(pack_password_text_row(ui, form));
+                ui.end_row();
+            }
             a = a.or(pack_age_row(ui, form));
             ui.end_row();
             if form.age {
@@ -825,8 +831,46 @@ fn pack_level_row(ui: &mut Ui, form: &PackForm) -> Option<FormAct> {
     }
 }
 
+fn pack_password_check_row(ui: &mut Ui, form: &PackForm) -> Option<FormAct> {
+    let hit = pack_label(ui, "Encrypt with password", form.focus == 4);
+    let h = ui.spacing().interact_size.y;
+    let mut on = form.password;
+    let r = ui
+        .allocate_ui(vec2(PACK_FIELD_W, h), |ui| {
+            ui.set_width(PACK_FIELD_W);
+            ui.checkbox(&mut on, "")
+        })
+        .inner;
+    unfocus(&r);
+    if r.changed() {
+        Some(FormAct::Pack(PackClick::Password(on)))
+    } else if hit {
+        Some(FormAct::Pack(PackClick::TogglePassword))
+    } else {
+        None
+    }
+}
+
+fn pack_password_text_row(ui: &mut Ui, form: &PackForm) -> Option<FormAct> {
+    let hit = pack_label(ui, "Password", form.focus == 5);
+    let masked = form.password_view();
+    let h = ui.spacing().interact_size.y;
+    // unfocused text_box with `secret`: stars only, keys stay with App::on_key
+    let r = ui
+        .allocate_ui(vec2(PACK_FIELD_W, h), |ui| {
+            ui.set_width(PACK_FIELD_W);
+            text_box(ui, &masked, false)
+        })
+        .inner;
+    if hit || r.clicked() {
+        Some(FormAct::Pack(PackClick::Focus(5)))
+    } else {
+        None
+    }
+}
+
 fn pack_age_row(ui: &mut Ui, form: &PackForm) -> Option<FormAct> {
-    let hit = pack_label(ui, "Encrypt with age", form.focus == 4);
+    let hit = pack_label(ui, "Encrypt with age", form.focus == 6);
     let h = ui.spacing().interact_size.y;
     let mut on = form.age;
     let r = ui
@@ -846,12 +890,12 @@ fn pack_age_row(ui: &mut Ui, form: &PackForm) -> Option<FormAct> {
 }
 
 fn pack_pub_key_row(ui: &mut Ui, form: &PackForm) -> Option<FormAct> {
-    let hit = pack_label(ui, "Public key", form.focus == 5);
-    let (act, r) = key_file_cell(ui, &form.pub_key, form.focus == 5, &form.pub_hist);
+    let hit = pack_label(ui, "Public key", form.focus == 7);
+    let (act, r) = key_file_cell(ui, &form.pub_key, form.focus == 7, &form.pub_hist);
     match act {
         Some(KeyCellAct::Browse) => Some(FormAct::Pack(PackClick::BrowseKey)),
         Some(KeyCellAct::Pick(i)) => Some(FormAct::Pack(PackClick::PickPubHistory(i))),
-        None if hit || r.clicked() => Some(FormAct::Pack(PackClick::Focus(5))),
+        None if hit || r.clicked() => Some(FormAct::Pack(PackClick::Focus(7))),
         None => None,
     }
 }

@@ -229,9 +229,9 @@ fn pack_area_rect_stays_inside_screen_and_constant_width() {
     let (_src, _dst, mut app, ctx, mut look) = app_on_pack();
     let id = egui::Id::unique("pack");
 
-    // single-file selection has all 8 types, including every suffix length and hidden-Level tar
+    // single-file selection has all 9 types, including every suffix length and hidden-Level tar
     let mut widths = Vec::new();
-    for type_idx in [0, 1, 2, 4, 5, 6, 7, 3, 0] {
+    for type_idx in [0, 1, 2, 4, 5, 6, 7, 3, 8, 0] {
         app.pack_click(PackClick::Type(type_idx));
         frame(&ctx, &mut app, &mut look, vec![]);
         let out = frame(&ctx, &mut app, &mut look, vec![]);
@@ -397,4 +397,111 @@ fn pack_footer_buttons_receive_clicks_above_backdrop() {
         app.panels[0].current().map(|e| e.name.clone()),
         cursor_before
     );
+}
+
+#[test]
+fn pack_password_checkbox_and_masked_row_typing_and_clicks() {
+    fn label_rect(out: &egui::FullOutput, label: &str) -> Option<egui::Rect> {
+        out.shapes.iter().find_map(|c| match &c.shape {
+            egui::Shape::Text(t)
+                if t.galley.text() == label
+                    && SCREEN.contains_rect(t.visual_bounding_rect())
+                    && c.clip_rect.contains_rect(t.visual_bounding_rect()) =>
+            {
+                Some(t.galley.rect.translate(t.pos.to_vec2()))
+            }
+            _ => None,
+        })
+    }
+    fn modal_w(ctx: &egui::Context) -> f32 {
+        let r = ctx
+            .memory(|m| m.area_rect(egui::Id::unique("pack")))
+            .expect("pack modal area_rect");
+        assert!(SCREEN.contains_rect(r));
+        r.width()
+    }
+
+    let (_src, dst, mut app, ctx, mut look) = app_on_pack();
+    for _ in 0..3 {
+        frame(&ctx, &mut app, &mut look, vec![]);
+    }
+    let w0 = modal_w(&ctx);
+
+    // label click toggles password checkbox on, focuses row 4, narrows Type to zip / 7z
+    click_text(&ctx, &mut app, &mut look, "Encrypt with password");
+    assert!(pack_form(&app).password && !pack_form(&app).age);
+    assert_eq!(pack_form(&app).focus, 4);
+    assert_eq!(pack_form(&app).type_labels(), ["zip", "7z"]);
+    assert!((modal_w(&ctx) - w0).abs() < 0.01);
+
+    // native checkbox squares respond to mouse: age checkbox turns age on and password off
+    for _ in 0..4 {
+        frame(&ctx, &mut app, &mut look, vec![]);
+    }
+    let out = frame(&ctx, &mut app, &mut look, vec![]);
+    let age_lr = label_rect(&out, "Encrypt with age").expect("age label");
+    let pw_lr = label_rect(&out, "Encrypt with password").expect("password label");
+    click_at(
+        &ctx,
+        &mut app,
+        &mut look,
+        egui::pos2(pw_lr.right() + 20.0, age_lr.center().y),
+    );
+    assert!(pack_form(&app).age && !pack_form(&app).password);
+    assert!((modal_w(&ctx) - w0).abs() < 0.01);
+
+    // and password native checkbox square turns password back on, age off (fresh rect after grow)
+    for _ in 0..4 {
+        frame(&ctx, &mut app, &mut look, vec![]);
+    }
+    let out2 = frame(&ctx, &mut app, &mut look, vec![]);
+    let pw_lr2 = label_rect(&out2, "Encrypt with password").expect("password label");
+    click_at(
+        &ctx,
+        &mut app,
+        &mut look,
+        egui::pos2(pw_lr2.right() + 20.0, pw_lr2.center().y),
+    );
+    assert!(pack_form(&app).password && !pack_form(&app).age);
+    assert!((modal_w(&ctx) - w0).abs() < 0.01);
+
+    // native Name field first (sets egui field_active), then mouse straight to masked Password row
+    click_text(&ctx, &mut app, &mut look, "File name");
+    for _ in 0..3 {
+        frame(&ctx, &mut app, &mut look, vec![]);
+    }
+    frame(&ctx, &mut app, &mut look, vec![Event::Text("x".into())]);
+    assert_eq!(pack_form(&app).name.text, "reportx");
+
+    click_text(&ctx, &mut app, &mut look, "Password");
+    assert_eq!(pack_form(&app).focus, 5);
+    // immediate text in next frame after mouse switch from native row must not be dropped
+    frame(&ctx, &mut app, &mut look, vec![Event::Text("Zq9".into())]);
+    frame(&ctx, &mut app, &mut look, vec![Event::Text("x7".into())]);
+    assert_eq!(pack_form(&app).password_text.text, "Zq9x7");
+
+    let out = frame(&ctx, &mut app, &mut look, vec![]);
+    let painted = painted_texts(&out);
+    assert!(!painted.contains("Zq9x7"), "password leaked in paint");
+    assert!(painted.contains("*****"), "stars not painted");
+
+    // native -> masked again + immediate paste works too
+    click_text(&ctx, &mut app, &mut look, "Folder");
+    assert_eq!(pack_form(&app).focus, 2);
+    frame(&ctx, &mut app, &mut look, vec![Event::Text("y".into())]);
+    click_text(&ctx, &mut app, &mut look, "Password");
+    frame(&ctx, &mut app, &mut look, vec![Event::Paste("-99".into())]);
+    assert_eq!(pack_form(&app).password_text.text, "Zq9x7-99");
+    assert_eq!(pack_form(&app).password_view().text, "********");
+    assert!((modal_w(&ctx) - w0).abs() < 0.01);
+
+    // Esc closes without writing anything
+    frame(
+        &ctx,
+        &mut app,
+        &mut look,
+        vec![press(Key::Escape, Modifiers::NONE)],
+    );
+    assert!(matches!(app.mode, Mode::Normal));
+    assert_eq!(std::fs::read_dir(dst.path()).unwrap().count(), 0);
 }

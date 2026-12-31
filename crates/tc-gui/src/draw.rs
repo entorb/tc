@@ -137,7 +137,10 @@ pub fn draw(ui: &mut Ui, app: &mut App, look: &mut Look) {
         }
     }
     overlays(ui.ctx(), app, footer_top);
-    if matches!(&app.mode, Mode::Password(f) if f.focus == 0) {
+    if matches!(&app.mode, Mode::Password(f) if f.focus == 0)
+        || matches!(&app.mode, Mode::Pack(f) if f.password_focused())
+        || matches!(&app.mode, Mode::Connecting(c) if matches!(c.ask, Some((tc_remote::Prompt::Password(_), _))))
+    {
         widgets::clear_field_active(ui.ctx());
     }
     apply_field(ui.ctx(), app);

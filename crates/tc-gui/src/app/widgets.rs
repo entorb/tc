@@ -139,6 +139,16 @@ impl Mode {
     }
 }
 
+/// Stars-only copy for `draw`: real text and caret never go into the widget, `secret` on.
+pub(super) fn masked_view(l: &LineEdit) -> LineEdit {
+    let n = l.text.chars().count();
+    let caret = l.text.get(..l.cur).map_or(n, |s| s.chars().count());
+    let mut masked = LineEdit::from("*".repeat(n));
+    masked.cur = caret.min(n);
+    masked.secret = true;
+    masked
+}
+
 impl App {
     /// Mouse caret: puts the cursor of the focused text field before char `chars` (clamped).
     /// No text changes, so no per-key side effects.

@@ -344,6 +344,12 @@ mod tests {
             "i.tzst",
             "j.lz4",
             "k.br",
+            "l.docx",
+            "m.xlsx",
+            "n.pptx",
+            "o.odt",
+            "p.ods",
+            "q.odp",
         ];
         for n in names {
             std::fs::write(tmp.path().join(n), b"").unwrap();

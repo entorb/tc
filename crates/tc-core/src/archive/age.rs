@@ -294,6 +294,7 @@ mod tests {
                 level,
                 extreme,
                 age_pub: Some(multi.clone()),
+                password: None,
             };
             pack(std::slice::from_ref(&d), &target, opts, &p, &c).unwrap();
 

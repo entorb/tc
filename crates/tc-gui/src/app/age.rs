@@ -229,7 +229,7 @@ impl App {
         }
         if let Some(path) = self.pick_age_key_file("Public key file", &form.pub_key.text) {
             form.set_pub_key_path(path);
-            form.focus = 5;
+            form.focus = 7;
         }
     }
 
@@ -380,7 +380,10 @@ impl App {
                 if form.targets.iter().any(|f| is_pw_path(f))
                     && let Some(pw_purpose) = Self::unpack_purpose(form.purpose)
                 {
-                    let folder = form.has_folder().then(|| form.folder_source());
+                    // Resolve against active panel now (not process CWD or a later active panel).
+                    let folder = form
+                        .has_folder()
+                        .then(|| self.panels[self.active].path().join(form.folder_source()));
                     self.probe_passwords(pw_purpose, form.targets.clone(), Some(ids), folder);
                 } else {
                     self.age_spawn_unpack(&form, ids);
@@ -503,6 +506,7 @@ mod tests {
                 level: 6,
                 extreme: false,
                 age_pub: Some(pub_path.to_owned()),
+                password: None,
             },
             &p,
             &c,
@@ -570,24 +574,24 @@ mod tests {
         cursor_on(&mut app, "report.txt");
         alt_f5(&mut app);
         assert!(!pack_form(&app).age);
-        assert_eq!(pack_form(&app).type_labels().len(), 8);
+        assert_eq!(pack_form(&app).type_labels().len(), 9);
 
-        // checking age from zip switches Type to tar.gz
+        // checking age from zip switches Type to tar.gz and focuses Age checkbox (row 6)
         app.pack_click(PackClick::ToggleAge);
         assert!(pack_form(&app).age);
-        assert_eq!(pack_form(&app).focus, 4);
+        assert_eq!(pack_form(&app).focus, 6);
         assert_eq!(pack_form(&app).type_labels(), ["tar.gz", "tar.xz", "none"]);
         assert_eq!(pack_form(&app).suffix(), ".tar.gz.age");
         assert!(pack_form(&app).level_labels().is_some());
         assert_eq!(pack_form(&app).level_idx, 2);
 
-        // focus order with Level shown: 0, 1, 2, 3, 4, 5; endpoints stop (clamp)
+        // focus order with Level and age shown (password field 5 hidden): 0,1,2,3,4,6,7
         app.pack_click(PackClick::Focus(0));
-        for want in [1, 2, 3, 4, 5, 5] {
+        for want in [1, 2, 3, 4, 6, 7, 7] {
             key(&mut app, KeyCode::Tab);
             assert_eq!(pack_form(&app).focus, want);
         }
-        for want in [4, 3, 2, 1, 0, 0] {
+        for want in [6, 4, 3, 2, 1, 0, 0] {
             key(&mut app, KeyCode::BackTab);
             assert_eq!(pack_form(&app).focus, want);
         }
@@ -639,17 +643,18 @@ mod tests {
         assert_eq!(pack_form(&app).suffix(), ".zip");
         assert_eq!(pack_form(&app).pack_options().format, Format::Zip);
 
-        // line_mut only on text rows (and pub_key only while age on)
+        // line_mut only on text rows (password only while password on, pub_key only while age on)
         assert!(pack_line_mut_is_some(&mut app, 0));
         assert!(pack_line_mut_is_some(&mut app, 2));
-        for r in [1, 3, 4, 5] {
+        for r in [1, 3, 4, 5, 6, 7] {
             assert!(
                 !pack_line_mut_is_some(&mut app, r),
                 "row {r} should not edit"
             );
         }
         app.pack_click(PackClick::ToggleAge);
-        assert!(pack_line_mut_is_some(&mut app, 5));
+        assert!(pack_line_mut_is_some(&mut app, 7));
+        assert!(!pack_line_mut_is_some(&mut app, 5));
 
         // directory selection: age list has tar.gz and tar.xz only (no none)
         cursor_on(&mut app, "d");
@@ -668,13 +673,13 @@ mod tests {
         cursor_on(&mut app, "d");
         alt_f5(&mut app);
 
-        app.pack_click(PackClick::Focus(5)); // hidden when age off
+        app.pack_click(PackClick::Focus(7)); // Public key hidden when age off
         assert_eq!(pack_form(&app).focus, 0);
-        app.pack_click(PackClick::Focus(4));
-        assert_eq!(pack_form(&app).focus, 4);
+        app.pack_click(PackClick::Focus(6));
+        assert_eq!(pack_form(&app).focus, 6);
         key(&mut app, KeyCode::Char(' '));
         assert!(pack_form(&app).age);
-        assert_eq!(pack_form(&app).focus, 4);
+        assert_eq!(pack_form(&app).focus, 6);
         key(&mut app, KeyCode::Left);
         assert!(!pack_form(&app).age);
         key(&mut app, KeyCode::Right);
@@ -682,10 +687,10 @@ mod tests {
         with(&mut app, KeyCode::Left, KeyModifiers::CONTROL);
         assert!(pack_form(&app).age, "Ctrl+Left must not toggle checkbox");
 
-        app.pack_click(PackClick::Focus(5));
-        assert_eq!(pack_form(&app).focus, 5);
+        app.pack_click(PackClick::Focus(7));
+        assert_eq!(pack_form(&app).focus, 7);
         pack_form_mut(&mut app).set_age(false);
-        assert_eq!(pack_form(&app).focus, 4);
+        assert_eq!(pack_form(&app).focus, 6);
     }
 
     #[test]
@@ -708,7 +713,7 @@ mod tests {
         assert_eq!(pack_form(&app).pub_key.text, "");
 
         // F2 on Public key pops scripted path
-        app.pack_click(PackClick::Focus(5));
+        app.pack_click(PackClick::Focus(7));
         key(&mut app, KeyCode::F(2));
         assert_eq!(pack_form(&app).pub_key.text, pk.to_string_lossy());
         assert!(app.age_file_picks.is_empty());
@@ -724,14 +729,14 @@ mod tests {
         app.age_file_picks.push_back(Some(pk2.clone()));
         app.pack_click(PackClick::BrowseKey);
         assert_eq!(pack_form(&app).pub_key.text, pk2.to_string_lossy());
-        assert_eq!(pack_form(&app).focus, 5);
+        assert_eq!(pack_form(&app).focus, 7);
 
         // pub history: prefill newest, Ctrl+Down older / Ctrl+Up newer, dropdown pick
         app.age_pub_hist = vec![pk.clone(), pk2.clone()];
         alt_f5(&mut app);
         assert_eq!(pack_form(&app).pub_key.text, pk2.to_string_lossy());
         app.pack_click(PackClick::ToggleAge);
-        app.pack_click(PackClick::Focus(5));
+        app.pack_click(PackClick::Focus(7));
         with(&mut app, KeyCode::Down, KeyModifiers::CONTROL);
         assert_eq!(pack_form(&app).pub_key.text, pk.to_string_lossy());
         with(&mut app, KeyCode::Down, KeyModifiers::CONTROL);
@@ -1221,7 +1226,7 @@ mod tests {
         assert_eq!(count_dir(&dst), 0);
 
         // garbage public key -> line-number error without contents; settings not written
-        app.pack_click(PackClick::Focus(5));
+        app.pack_click(PackClick::Focus(7));
         app.set_line(bad_pub.to_string_lossy().into_owned(), 0);
         key(&mut app, KeyCode::Enter);
         wait(&mut app);
@@ -1237,7 +1242,7 @@ mod tests {
         assert!(!tmp.path().join("cfg/settings").exists());
 
         // directory as public key -> inline error
-        app.pack_click(PackClick::Focus(5));
+        app.pack_click(PackClick::Focus(7));
         app.set_line(tmp.path().to_string_lossy().into_owned(), 0);
         key(&mut app, KeyCode::Enter);
         wait(&mut app);
@@ -1245,7 +1250,7 @@ mod tests {
         assert_eq!(count_dir(&dst), 0);
 
         // valid public key -> .tar.gz.age written, inner pack_format saved, age_pub saved once
-        app.pack_click(PackClick::Focus(5));
+        app.pack_click(PackClick::Focus(7));
         app.set_line(p1.to_string_lossy().into_owned(), 0);
         key(&mut app, KeyCode::Enter);
         wait(&mut app);
@@ -1345,7 +1350,7 @@ mod tests {
         );
 
         // Ctrl+Down / Ctrl+Up history stepping keeps exact paths (pub_hist newest first)
-        app.pack_click(PackClick::Focus(5));
+        app.pack_click(PackClick::Focus(7));
         with(&mut app, KeyCode::Down, KeyModifiers::CONTROL);
         assert_eq!(pack_form(&app).pub_key_source(), weird_key2);
         with(&mut app, KeyCode::Up, KeyModifiers::CONTROL);

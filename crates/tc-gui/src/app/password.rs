@@ -1,7 +1,7 @@
-//! Password prompt for encrypted `.rar` / `.7z` archives (open in panel, unpack, mixed
+//! Password prompt for encrypted `.zip` / `.rar` / `.7z` archives (open in panel, unpack, mixed
 //! `.age` + password batches). Passwords live only in memory, never in settings or errors.
 
-use super::widgets::{edit_key, step_focus};
+use super::widgets::{edit_key, masked_view, step_focus};
 use super::{AgeKeyPurpose, App, Done, Mode, Op};
 use crate::{KeyCode, KeyEvent};
 use std::path::{Path, PathBuf};
@@ -74,16 +74,7 @@ impl PasswordForm {
 
     /// Stars-only copy for `draw`: real text and caret never go into the widget, `secret` on.
     pub fn password_view(&self) -> LineEdit {
-        let n = self.password.text.chars().count();
-        let caret = self
-            .password
-            .text
-            .get(..self.password.cur)
-            .map_or(n, |s| s.chars().count());
-        let mut masked = LineEdit::from("*".repeat(n));
-        masked.cur = caret.min(n);
-        masked.secret = true;
-        masked
+        masked_view(&self.password)
     }
 
     pub(super) fn folder_source(&self) -> PathBuf {
@@ -120,7 +111,10 @@ pub(super) struct PasswordCheckOut {
 }
 
 pub(super) fn is_pw_path(p: &Path) -> bool {
-    matches!(Format::detect(p), Some(Format::Rar | Format::SevenZ))
+    matches!(
+        Format::detect(p),
+        Some(Format::Zip | Format::Rar | Format::SevenZ)
+    )
 }
 
 fn probe_needed(files: &[PathBuf], cancel: &AtomicBool) -> tc_core::Result<Vec<PathBuf>> {
@@ -187,7 +181,7 @@ impl App {
         }
     }
 
-    /// Probe `.rar` / `.7z` targets in a worker (`needs_password`), then open prompt or run
+    /// Probe `.zip` / `.rar` / `.7z` targets in a worker (`needs_password`), then open prompt or run
     /// the flow directly when nothing in the batch is password-protected. `folder` carries
     /// a Folder value already confirmed by the age prompt.
     pub(super) fn probe_passwords(
@@ -801,6 +795,7 @@ ac1d77565103050400
                 level: 6,
                 extreme: false,
                 age_pub: Some(pub_path.to_path_buf()),
+                password: None,
             },
             &p,
             &c,
@@ -958,7 +953,8 @@ ac1d77565103050400
         );
 
         assert!(is_pw_path(Path::new("x.rar")) && is_pw_path(Path::new("y.7Z")));
-        assert!(!is_pw_path(Path::new("z.zip")) && !is_pw_path(Path::new("z.age")));
+        assert!(is_pw_path(Path::new("z.zip")) && is_pw_path(Path::new("d.docx")));
+        assert!(!is_pw_path(Path::new("z.age")) && !is_pw_path(Path::new("z.txt")));
         assert!(!is_pw_path(Path::new("z.rar.age")));
     }
 
@@ -974,11 +970,10 @@ ac1d77565103050400
     }
 
     #[test]
-    fn pack_dialog_types_and_can_pack_unchanged_for_read_only_formats() {
+    fn pack_dialog_types_include_7z_and_keep_read_only_formats_out() {
         use tc_core::archive::{Codec, Format};
         for f in [
             Format::Rar,
-            Format::SevenZ,
             Format::Cab,
             Format::Deb,
             Format::Rpm,
@@ -989,6 +984,7 @@ ac1d77565103050400
         ] {
             assert!(!f.can_pack());
         }
+        assert!(Format::SevenZ.can_pack());
         let left = tempfile::tempdir().unwrap();
         let right = tempfile::tempdir().unwrap();
         fs::write(left.path().join("x.txt"), b"hi").unwrap();
@@ -1002,7 +998,7 @@ ac1d77565103050400
         assert_eq!(
             f.type_labels(),
             &[
-                "zip", "xz", "tar.xz", "tar", "tar.gz", "tar.bz2", "gz", "bz2"
+                "zip", "xz", "tar.xz", "tar", "tar.gz", "tar.bz2", "gz", "bz2", "7z"
             ]
         );
         key(&mut app, KeyCode::Esc);
@@ -1148,5 +1144,264 @@ ac1d77565103050400
                 "lossy U+FFFD directory created: {name:?}"
             );
         }
+    }
+
+    #[test]
+    fn mixed_age_pw_relative_folder_joins_active_panel_for_both_paths() {
+        use age::secrecy::ExposeSecret;
+
+        let tmp = tempfile::tempdir().unwrap();
+        let other = tmp.path().join("other");
+        let left = tmp.path().join("src");
+        fs::create_dir_all(&other).unwrap();
+        fs::create_dir_all(&left).unwrap();
+
+        #[allow(deprecated)]
+        let sk = ::age::x25519::Identity::generate();
+        let key_path = left.join("id.key");
+        let pub_path = left.join("id.pub");
+        fs::write(&key_path, format!("{}\n", sk.to_string().expose_secret())).unwrap();
+        fs::write(&pub_path, format!("{}\n", sk.to_public())).unwrap();
+
+        let note = tmp.path().join("notes.txt");
+        fs::write(&note, b"age secret body").unwrap();
+        pack_one_age(&note, &left.join("notes.txt.age"), &pub_path);
+        fs::write(left.join("enc.rar"), unhex(RAR4_DATA_ENC)).unwrap();
+
+        let mut app = two_panels(&left, &other);
+        settle(&mut app);
+        for name in ["enc.rar", "notes.txt.age"] {
+            cursor_on(&mut app, name);
+            key(&mut app, KeyCode::Insert);
+        }
+        with(&mut app, KeyCode::F(6), KeyModifiers::ALT);
+        assert!(matches!(&app.mode, crate::app::Mode::AgeKey(_)));
+        app.age_file_picks.push_back(Some(key_path.clone()));
+        key(&mut app, KeyCode::F(2));
+        let rel1 = format!("sub{}inner", std::path::MAIN_SEPARATOR);
+        if let crate::app::Mode::AgeKey(f) = &mut app.mode {
+            f.folder = tc_core::cmdline::LineEdit::from(rel1);
+        }
+        key(&mut app, KeyCode::Enter);
+        wait(&mut app);
+        assert!(
+            matches!(&app.mode, crate::app::Mode::Password(f) if f.folder_source() == left.join("sub").join("inner")),
+            "expected Password prompt with panel-joined folder, got another mode"
+        );
+        type_text(&mut app, "password");
+        wait(&mut app);
+        settle(&mut app);
+        let dst1 = left.join("sub").join("inner");
+        assert_eq!(fs::read(dst1.join("file1.txt")).unwrap(), b"file1\n");
+        assert_eq!(
+            fs::read(dst1.join("notes.txt")).unwrap(),
+            b"age secret body"
+        );
+
+        // Mixed age + UNENCRYPTED password-format archive: no_password_needed path.
+        fs::write(left.join("plain.7z"), unhex(SEVENZ_COPY)).unwrap();
+        let note2 = tmp.path().join("notes2.txt");
+        fs::write(&note2, b"second body").unwrap();
+        pack_one_age(&note2, &left.join("notes2.txt.age"), &pub_path);
+
+        app.panels[0].unselect_all();
+        for name in ["plain.7z", "notes2.txt.age"] {
+            cursor_on(&mut app, name);
+            key(&mut app, KeyCode::Insert);
+        }
+        with(&mut app, KeyCode::F(6), KeyModifiers::ALT);
+        assert!(matches!(&app.mode, crate::app::Mode::AgeKey(_)));
+        app.age_file_picks.push_back(Some(key_path));
+        key(&mut app, KeyCode::F(2));
+        let rel2 = format!("sub2{}deep", std::path::MAIN_SEPARATOR);
+        if let crate::app::Mode::AgeKey(f) = &mut app.mode {
+            f.folder = tc_core::cmdline::LineEdit::from(rel2);
+        }
+        key(&mut app, KeyCode::Enter);
+        wait(&mut app);
+        settle(&mut app);
+        assert!(matches!(app.mode, crate::app::Mode::Normal));
+        let dst2 = left.join("sub2").join("deep");
+        assert!(dst2.join("copy.txt").is_file());
+        assert_eq!(fs::read(dst2.join("notes2.txt")).unwrap(), b"second body");
+    }
+
+    const ZIP_CRYPTO_HEX: &str = "504b03041400010808002150c258c3c25fbc25000000170000000a0000007365637265742e7478740e43b00cb13e5e9da766155c4ba15a782b3f60a7d89bb08d73474eb17727dbb30b7278da07504b010214001400010808002150c258c3c25fbc25000000170000000a00000000000000000000000000000000007365637265742e747874504b05060000000001000100380000004d0000000000";
+
+    fn pack_enc_zip(src: &Path, target: &Path, password: &str) {
+        let (p, c) = Default::default();
+        archive::pack(
+            &[src.to_path_buf()],
+            target,
+            PackOptions {
+                format: tc_core::archive::Format::Zip,
+                password: Some(password.as_bytes().to_vec()),
+                ..PackOptions::default()
+            },
+            &p,
+            &c,
+        )
+        .unwrap();
+    }
+
+    #[test]
+    fn zip_encrypted_open_prompts_reuses_password_for_view_copy_and_reads_zipcrypto() {
+        let left = tempfile::tempdir().unwrap();
+        let right = tempfile::tempdir().unwrap();
+        let src = left.path().join("doc.txt");
+        fs::write(&src, b"zip secret body").unwrap();
+        pack_enc_zip(&src, &left.path().join("enc.zip"), "ZipSecret-42");
+        fs::remove_file(&src).unwrap();
+        make_zip(
+            &left.path().join("plain.zip"),
+            "inside.txt",
+            b"plain zip body",
+        );
+        fs::write(left.path().join("legacy.zip"), unhex(ZIP_CRYPTO_HEX)).unwrap();
+
+        let mut app = two_panels(left.path(), right.path());
+        cursor_on(&mut app, "enc.zip");
+        key(&mut app, KeyCode::Enter);
+        wait(&mut app);
+        {
+            let f = pw_form(&app);
+            assert!(f.is_open() && !f.has_folder());
+            assert_eq!(f.password_view().text, "");
+            assert_eq!(app.footer_keys(), &PASSWORD_OPEN_FOOTER);
+            assert!(f.line_mut_is_secret());
+        }
+
+        type_text(&mut app, "wrong-pw");
+        wait(&mut app);
+        assert_eq!(pw_form(&app).error.as_deref(), Some("Wrong password"));
+        assert!(pw_form(&app).password_view().text.chars().all(|c| c == '*'));
+        password_form_never_in_error(pw_form(&app));
+
+        with(&mut app, KeyCode::Char('u'), KeyModifiers::CONTROL);
+        assert!(pw_form(&app).password.text.is_empty());
+        type_text(&mut app, "ZipSecret-42");
+        wait(&mut app);
+        assert!(matches!(app.mode, crate::app::Mode::Normal));
+        assert!(
+            app.panels[0].archive().is_some(),
+            "encrypted zip did not open"
+        );
+
+        // F3 view inside archive reuses password without re-prompt
+        cursor_on_archive(&mut app, "doc.txt");
+        key(&mut app, KeyCode::F(3));
+        wait(&mut app);
+        assert!(matches!(app.mode, crate::app::Mode::View { .. }));
+        key(&mut app, KeyCode::Esc);
+        app.tick();
+        assert!(app.panels[0].archive().is_some());
+
+        // Ctrl+R does not re-ask
+        with(&mut app, KeyCode::Char('r'), KeyModifiers::CONTROL);
+        settle(&mut app);
+        assert!(!matches!(app.mode, crate::app::Mode::Password(_)));
+
+        // F5 copy out reuses password without re-prompt
+        cursor_on_archive(&mut app, "doc.txt");
+        key(&mut app, KeyCode::F(5));
+        key(&mut app, KeyCode::Enter);
+        wait(&mut app);
+        assert_eq!(
+            fs::read(right.path().join("doc.txt")).unwrap(),
+            b"zip secret body"
+        );
+
+        // plain zip opens without prompt after probe
+        app.panels[0] = tc_core::panel::Panel::open(left.path()).unwrap();
+        settle(&mut app);
+        cursor_on(&mut app, "plain.zip");
+        key(&mut app, KeyCode::Enter);
+        assert!(!matches!(app.mode, crate::app::Mode::Password(_)));
+        wait(&mut app);
+        assert!(
+            app.panels[0].archive().is_some(),
+            "plain zip failed to open"
+        );
+
+        // ZipCrypto classic zip also prompts and decrypts on copy out
+        app.panels[0] = tc_core::panel::Panel::open(left.path()).unwrap();
+        settle(&mut app);
+        cursor_on(&mut app, "legacy.zip");
+        key(&mut app, KeyCode::Enter);
+        wait(&mut app);
+        assert!(matches!(app.mode, crate::app::Mode::Password(_)));
+        type_text(&mut app, "Zq9-Zip-Secret");
+        wait(&mut app);
+        assert!(
+            app.panels[0].archive().is_some(),
+            "ZipCrypto zip did not open"
+        );
+        cursor_on_archive(&mut app, "secret.txt");
+        key(&mut app, KeyCode::F(5));
+        key(&mut app, KeyCode::Enter);
+        wait(&mut app);
+        assert_eq!(
+            fs::read(right.path().join("secret.txt")).unwrap(),
+            b"zip crypto secret body\n"
+        );
+    }
+
+    #[test]
+    fn zip_encrypted_alt_f6_batch_and_alt_shift_f6_unpack() {
+        let left = tempfile::tempdir().unwrap();
+        let right = tempfile::tempdir().unwrap();
+        for (src_name, zip_name) in [("a.txt", "a.zip"), ("b.txt", "b.zip")] {
+            let src = left.path().join(src_name);
+            fs::write(&src, format!("body of {src_name}")).unwrap();
+            pack_enc_zip(&src, &left.path().join(zip_name), "BatchPw9");
+            fs::remove_file(&src).unwrap();
+        }
+        make_zip(&left.path().join("c.zip"), "c.txt", b"body of c.txt");
+
+        let mut app = two_panels(left.path(), right.path());
+        for name in ["a.zip", "b.zip", "c.zip"] {
+            cursor_on(&mut app, name);
+            key(&mut app, KeyCode::Insert);
+        }
+        with(&mut app, KeyCode::F(6), KeyModifiers::ALT);
+        wait(&mut app);
+        {
+            let f = pw_form(&app);
+            assert!(f.has_folder());
+            assert_eq!(f.targets.len(), 3);
+            assert_eq!(f.encrypted.len(), 2, "plain zip not pre-verified");
+            assert_eq!(app.footer_keys(), &PASSWORD_UNPACK_FOOTER);
+        }
+        type_keys(&mut app, "BatchPw9");
+        let out_dir = left.path().join("batch-out");
+        key(&mut app, KeyCode::Tab);
+        app.set_line(out_dir.to_string_lossy().into_owned(), 0);
+        key(&mut app, KeyCode::Enter);
+        wait(&mut app);
+        assert!(
+            matches!(app.mode, crate::app::Mode::Normal),
+            "batch unpack failed"
+        );
+        assert_eq!(fs::read(out_dir.join("a.txt")).unwrap(), b"body of a.txt");
+        assert_eq!(fs::read(out_dir.join("b.txt")).unwrap(), b"body of b.txt");
+        assert_eq!(fs::read(out_dir.join("c.txt")).unwrap(), b"body of c.txt");
+        assert!(left.path().join("a.zip").exists(), "source zip deleted");
+
+        // Alt+Shift+F6 hides Folder and unpacks into <stem>/
+        app.panels[0].unselect_all();
+        cursor_on(&mut app, "b.zip");
+        with(
+            &mut app,
+            KeyCode::F(6),
+            KeyModifiers::ALT | KeyModifiers::SHIFT,
+        );
+        wait(&mut app);
+        assert!(matches!(&app.mode, crate::app::Mode::Password(f) if !f.has_folder()));
+        type_text(&mut app, "BatchPw9");
+        wait(&mut app);
+        assert_eq!(
+            fs::read(left.path().join("b/b.txt")).unwrap(),
+            b"body of b.txt"
+        );
     }
 }

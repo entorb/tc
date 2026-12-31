@@ -49,7 +49,14 @@ impl<R: Read> MultiZstd<R> {
                 Err(FrameDecoderError::ReadFrameHeaderError(ReadFrameHeaderError::SkipFrame {
                     length,
                     ..
-                })) => self.skip_bytes(u64::from(length))?,
+                })) => {
+                    self.skip_bytes(u64::from(length))?;
+                    // RFC 8878 skippable frames may be last in the stream: EOF after one is clean.
+                    if self.r.fill_buf()?.is_empty() {
+                        self.eof = true;
+                        return Ok(());
+                    }
+                }
                 Err(e) => return Err(io::Error::other(e)),
             }
         }
@@ -83,6 +90,9 @@ impl<R: Read> Read for MultiZstd<R> {
                     return Ok(0);
                 }
                 self.start_frame()?;
+                if self.eof {
+                    return Ok(0);
+                }
             }
             if self.dec.is_finished() && self.dec.can_collect() == 0 {
                 self.check_sum()?;
@@ -134,6 +144,43 @@ mod tests {
         want.extend_from_slice(&d2);
         want.extend_from_slice(&d3);
         assert_eq!(out, want);
+    }
+
+    #[test]
+    fn trailing_skippable_frames_end_cleanly_but_truncation_fails() {
+        let f1 = compress_to_vec(&b"frame body"[..], CompressionLevel::Fastest);
+        let mut skip_only = Vec::new();
+        // zero-length skippable frame, then a non-empty one
+        skip_only.extend_from_slice(&0x184D_2A50u32.to_le_bytes());
+        skip_only.extend_from_slice(&0u32.to_le_bytes());
+        skip_only.extend_from_slice(&0x184D_2A5Fu32.to_le_bytes());
+        skip_only.extend_from_slice(&5u32.to_le_bytes());
+        skip_only.extend_from_slice(b"abcde");
+
+        let mut bytes = f1.clone();
+        bytes.extend_from_slice(&skip_only);
+        let mut dec = MultiZstd::new(BufReader::new(&bytes[..]));
+        let mut out = Vec::new();
+        dec.read_to_end(&mut out).unwrap();
+        assert_eq!(out, b"frame body");
+
+        // skippable-only stream has no compressed frame and still ends cleanly
+        assert!(decodes_ok(&skip_only));
+
+        // partial next header after skippable frames still fails
+        for tail in 1..4usize {
+            let mut cut = bytes.clone();
+            cut.extend_from_slice(&[0x28, 0xb5, 0x2f][..tail]);
+            assert!(!decodes_ok(&cut), "partial header {tail} after skippable");
+        }
+
+        // truncated skippable payload still fails
+        let mut cut = f1;
+        cut.extend_from_slice(&skip_only);
+        cut.extend_from_slice(&0x184D_2A50u32.to_le_bytes());
+        cut.extend_from_slice(&10u32.to_le_bytes());
+        cut.extend_from_slice(b"abc");
+        assert!(!decodes_ok(&cut));
     }
 
     #[test]

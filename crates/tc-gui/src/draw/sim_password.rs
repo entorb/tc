@@ -248,6 +248,67 @@ fn pump_idle(ctx: &egui::Context, app: &mut App, look: &mut Look) {
     panic!("worker did not finish");
 }
 
+#[test]
+fn secret_text_box_never_writes_widget_edits_or_field_flag() {
+    use super::widgets::{field_active, take_field_edit, text_box};
+    use tc_core::cmdline::LineEdit;
+
+    let _dir = tempfile::tempdir().unwrap();
+    let ctx = egui::Context::default();
+    setup_fonts(&ctx);
+    let mut l = LineEdit::from("******".to_owned());
+    l.cur = 6;
+    l.secret = true;
+
+    let run_frame = |events: Vec<Event>| -> egui::Rect {
+        let input = RawInput {
+            events,
+            screen_rect: Some(SCREEN),
+            ..Default::default()
+        };
+        let mut rect = egui::Rect::ZERO;
+        let mut out = ctx.run_ui(input, |ui| {
+            egui::Window::new("w").show(ui, |ui| {
+                rect = text_box(ui, &l, true).rect;
+            });
+        });
+        out.textures_delta.clear();
+        rect
+    };
+
+    let rect = run_frame(vec![]);
+    assert!(!field_active(&ctx), "secret field set field_active flag");
+    assert!(take_field_edit(&ctx).is_none());
+
+    let click = rect.center();
+    let _ = run_frame(vec![Event::Text("evil".into())]);
+    assert!(
+        take_field_edit(&ctx).is_none(),
+        "text event reached widget slot"
+    );
+    assert!(!field_active(&ctx));
+    let _ = run_frame(vec![
+        Event::PointerMoved(click),
+        Event::PointerButton {
+            pos: click,
+            button: PointerButton::Primary,
+            pressed: true,
+            modifiers: Modifiers::NONE,
+        },
+        Event::PointerButton {
+            pos: click,
+            button: PointerButton::Primary,
+            pressed: false,
+            modifiers: Modifiers::NONE,
+        },
+    ]);
+    assert!(take_field_edit(&ctx).is_none(), "click caret reached slot");
+    assert!(!field_active(&ctx));
+    let _ = run_frame(vec![press(Key::ArrowLeft, Modifiers::NONE)]);
+    assert!(take_field_edit(&ctx).is_none(), "arrow caret reached slot");
+    assert!(!field_active(&ctx));
+}
+
 fn form(app: &App) -> &PasswordForm {
     match &app.mode {
         Mode::Password(f) => f,

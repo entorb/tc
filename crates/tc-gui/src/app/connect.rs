@@ -206,7 +206,11 @@ impl App {
             return;
         };
         match c.rx.try_recv() {
-            Ok(CMsg::Ask(p)) => c.ask = Some((p, LineEdit::default())),
+            Ok(CMsg::Ask(p)) => {
+                let mut l = LineEdit::default();
+                l.secret = matches!(p, Prompt::Password(_));
+                c.ask = Some((p, l));
+            }
             Err(TryRecvError::Empty) => {}
             Ok(CMsg::Done(Ok((remote, dir)))) => {
                 self.mode = Mode::Normal;
@@ -351,6 +355,55 @@ mod tests {
         assert!(app.connections.is_empty());
         key(&mut app, KeyCode::Esc);
         assert!(matches!(app.mode, Mode::Normal));
+    }
+
+    #[test]
+    fn password_prompt_secret_set_line_ignored_and_keys_paste_reply() {
+        use super::{CMsg, Connecting};
+        use std::sync::mpsc;
+        use tc_remote::Prompt;
+
+        let dir = tempfile::tempdir().unwrap();
+        let mut app = two_panels(dir.path(), dir.path());
+        settle(&mut app);
+        let (tx, rx) = mpsc::channel();
+        let (reply_tx, reply_rx) = mpsc::channel();
+        app.mode = Mode::Connecting(Connecting {
+            url: "sftp://h".into(),
+            ask: None,
+            rx,
+            reply: reply_tx,
+        });
+        tx.send(CMsg::Ask(Prompt::Password("Password:".into())))
+            .unwrap();
+        app.tick();
+        let _keep_tx = tx;
+
+        type_keys(&mut app, "s3cr3t");
+        let Mode::Connecting(c) = &app.mode else {
+            panic!("expected Mode::Connecting");
+        };
+        let l = &c.ask.as_ref().unwrap().1;
+        assert!(l.secret, "connect password LineEdit must be secret");
+        assert_eq!(l.text, "s3cr3t");
+
+        // widget echo (stars) never overwrites the real password; caret still moves
+        app.set_line("******".into(), 2);
+        key(&mut app, KeyCode::Char('X'));
+        app.on_paste("QQ".into());
+        key(&mut app, KeyCode::Left);
+        app.tick();
+
+        let Mode::Connecting(c) = &app.mode else {
+            panic!("expected Mode::Connecting");
+        };
+        let l = &c.ask.as_ref().unwrap().1;
+        let expected = l.text.clone();
+        assert_eq!(expected, "s3XQQcr3t");
+        assert_eq!(l.cur, 4, "Left caret move undone");
+
+        key(&mut app, KeyCode::Enter);
+        assert_eq!(reply_rx.try_recv().unwrap(), Some(expected));
     }
 
     #[test]

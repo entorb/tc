@@ -13,9 +13,7 @@ use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::{Duration, SystemTime};
 
 use rars::password_check::{PasswordProbe, PasswordVerdict};
-use rars::{
-    ArchiveMember, ArchiveReadOptions, ErrorKind, ExtractionDecision, LimitKind, ReadCancellation,
-};
+use rars::{ArchiveMember, ArchiveReadOptions, ErrorKind, ExtractionDecision, ReadCancellation};
 use tempfile::NamedTempFile;
 
 use super::{Archive, Item, ItemSource, err, sanitize, unix_ts_time};
@@ -24,7 +22,6 @@ use crate::{Error, Result, io_err};
 const MAX_HEADER_COUNT: u64 = 1_000_000;
 const MAX_HEADER_BYTES: u64 = 64 * 1024 * 1024;
 const MAX_DICT_BYTES: u64 = 512 * 1024 * 1024;
-const VERIFY_LIMIT: u64 = 1024 * 1024;
 
 fn base_options() -> ArchiveReadOptions<'static> {
     base_options_with_pw(None)
@@ -113,47 +110,62 @@ pub(super) fn verify_password(file: &Path, password: &[u8], cancel: &AtomicBool)
     test_first_encrypted(&archive, password, cancel)
 }
 
+/// RAR 4 data-only encryption has no header password check (`Undetermined` probe): only
+/// decrypting an encrypted member through its CRC check proves the password. No member output
+/// cap here: `rars` checks `max_member_output_bytes` against declared size before decoding,
+/// so a size cap would pass wrong passwords on members above the cap without reading data.
 fn test_first_encrypted(
     archive: &rars::Archive,
     password: &[u8],
     cancel: &AtomicBool,
 ) -> Result<()> {
     let mut chosen = false;
-    let opts = base_options_with_pw(Some(password)).with_max_member_output_bytes(VERIFY_LIMIT);
-    let res = archive.extract_with_control(opts, |m: &ArchiveMember| {
-        if cancel.load(Ordering::Relaxed) {
-            return Ok(ExtractionDecision::Stop);
-        }
-        if chosen {
-            return Ok(ExtractionDecision::Stop);
-        }
-        if !m.meta.is_encrypted || !m.meta.has_payload() {
-            return Ok(if m.meta.is_directory {
-                ExtractionDecision::Skip
-            } else {
-                ExtractionDecision::Extract(Box::new(io::sink()))
-            });
-        }
-        chosen = true;
-        Ok(ExtractionDecision::Extract(Box::new(io::sink())))
+    let res = with_cancel(cancel, |token| {
+        let opts = base_options_with_pw(Some(password)).with_cancellation(token);
+        archive.extract_with_control(opts, |m: &ArchiveMember| {
+            if chosen || cancel.load(Ordering::Relaxed) {
+                return Ok(ExtractionDecision::Stop);
+            }
+            if m.meta.is_encrypted && m.meta.has_payload() && !m.meta.is_redirection {
+                chosen = true;
+                return Ok(ExtractionDecision::Extract(Box::new(io::sink())));
+            }
+            Ok(discard_decision(m))
+        })
     });
     if cancel.load(Ordering::Relaxed) {
         return Err(Error::Cancelled);
     }
     match res {
         Ok(_) => Ok(()),
-        Err(e) => {
-            if e.limit_detail()
-                .is_some_and(|d| d.kind == LimitKind::MemberOutput)
-            {
-                return Ok(());
-            }
-            if e.kind() == ErrorKind::Cancelled {
-                return Err(Error::Cancelled);
-            }
-            Err(map_verify_err(e, cancel))
-        }
+        Err(e) if e.kind() == ErrorKind::Cancelled => Err(Error::Cancelled),
+        Err(e) => Err(map_verify_err(e, cancel)),
     }
+}
+
+/// Runs `f` with a `ReadCancellation` token tripped within 50 ms of `cancel` going true.
+fn with_cancel<T>(
+    cancel: &AtomicBool,
+    f: impl FnOnce(&ReadCancellation) -> rars::Result<T>,
+) -> rars::Result<T> {
+    let token = ReadCancellation::new();
+    let stop = AtomicBool::new(false);
+    std::thread::scope(|s| {
+        let stop_ref = &stop;
+        let token_ref = &token;
+        s.spawn(|| {
+            while !stop_ref.load(Ordering::Relaxed) {
+                if cancel.load(Ordering::Relaxed) {
+                    token_ref.cancel();
+                    return;
+                }
+                std::thread::sleep(Duration::from_millis(50));
+            }
+        });
+        let out = f(&token);
+        stop.store(true, Ordering::Relaxed);
+        out
+    })
 }
 
 pub(super) fn list(a: &Archive, progress: &AtomicU64, cancel: &AtomicBool) -> Result<Vec<Item>> {
@@ -398,7 +410,6 @@ fn run_controlled(
     shared: &Arc<Mutex<State>>,
     limit: u64,
 ) -> rars::Result<()> {
-    let token = ReadCancellation::new();
     let verified_state = Arc::clone(shared);
     let verified = move || {
         let mut st = lock_state(&verified_state);
@@ -407,30 +418,18 @@ fn run_controlled(
         }
         Ok(())
     };
-    let opts = base_options_with_pw(password)
-        .with_cancellation(&token)
-        .with_member_verified(&verified);
-    let stop = AtomicBool::new(false);
-    std::thread::scope(|s| {
-        let stop_ref = &stop;
-        let token_ref = &token;
-        s.spawn(|| {
-            while !stop_ref.load(Ordering::Relaxed) {
-                if cancel.load(Ordering::Relaxed) {
-                    token_ref.cancel();
-                    return;
+    with_cancel(cancel, |token| {
+        let opts = base_options_with_pw(password)
+            .with_cancellation(token)
+            .with_member_verified(&verified);
+        archive
+            .extract_with_control(opts, |m: &ArchiveMember| {
+                if cancel.load(Ordering::Relaxed) || all_wanted_verified(shared) {
+                    return Ok(ExtractionDecision::Stop);
                 }
-                std::thread::sleep(Duration::from_millis(50));
-            }
-        });
-        let out = archive.extract_with_control(opts, |m: &ArchiveMember| {
-            if cancel.load(Ordering::Relaxed) || all_wanted_verified(shared) {
-                return Ok(ExtractionDecision::Stop);
-            }
-            Ok(choose_member(shared, m, limit))
-        });
-        stop.store(true, Ordering::Relaxed);
-        out.map(|_| ())
+                Ok(choose_member(shared, m, limit))
+            })
+            .map(|_| ())
     })
 }
 
@@ -729,6 +728,40 @@ mod tests {
                 );
                 assert!(!tmp.path().join("badout").exists());
             }
+        }
+    }
+
+    #[test]
+    fn rar_data_only_encryption_over_1mib_rejects_wrong_password() {
+        for (ver, store) in [
+            (ArchiveVersion::Rar40, true),
+            (ArchiveVersion::Rar40, false),
+            (ArchiveVersion::Rar50, false),
+        ] {
+            let tmp = tempfile::tempdir().unwrap();
+            let p = tmp.path().join("big.rar");
+            // Compressible 4 MiB body: small on disk, but unpacked size exceeds old 1 MiB cap.
+            let big = vec![b'A'; 4 * 1024 * 1024];
+            let mut b = Builder::new(ver)
+                .store(store)
+                .password(Some(b"pw-123".to_vec()))
+                .header_encryption(false)
+                .solid(false);
+            b.add_bytes(b"big.bin".to_vec(), big, None, None).unwrap();
+            fs::write(&p, b.to_bytes().unwrap()).unwrap();
+
+            assert!(Archive::needs_password(&p, &AtomicBool::new(false)).unwrap());
+            assert!(
+                matches!(
+                    Archive::verify_password(&p, b"wrong-pw", &AtomicBool::new(false)),
+                    Err(Error::BadPassword)
+                ),
+                "{ver:?} store={store} accepted wrong password"
+            );
+            assert!(
+                Archive::verify_password(&p, b"pw-123", &AtomicBool::new(false)).is_ok(),
+                "{ver:?} store={store} rejected right password"
+            );
         }
     }
 

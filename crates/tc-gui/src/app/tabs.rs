@@ -250,9 +250,11 @@ impl App {
             return;
         }
         if double {
-            let is_dir = self.panels[i]
-                .current()
-                .is_some_and(|e| e.is_dir || Format::detect(Path::new(&e.name)).is_some());
+            let is_dir = self.panels[i].current().is_some_and(|e| {
+                e.is_dir
+                    || (Format::detect(Path::new(&e.name)).is_some()
+                        && !tc_core::archive::is_office_zip(Path::new(&e.name)))
+            });
             let code = if is_dir {
                 KeyCode::Enter
             } else {

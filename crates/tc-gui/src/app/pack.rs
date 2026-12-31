@@ -1,7 +1,7 @@
 //! Alt+F5 pack dialog (name, type, folder, compression level, age encryption, key), Alt+F6
 //! unpack archives; local panels only.
 
-use super::widgets::{edit_key, step_focus};
+use super::widgets::{edit_key, masked_view, step_focus};
 use super::{
     AgeKeyPurpose, App, Done, Mode, Op, PasswordPurpose, history_step, is_age_path, is_pw_path,
 };
@@ -20,7 +20,7 @@ struct PackType {
     single_file: bool,
 }
 
-const ALL_TYPES: [PackType; 9] = [
+const ALL_TYPES: [PackType; 10] = [
     PackType {
         label: "zip",
         suffix: ".zip",
@@ -75,10 +75,16 @@ const ALL_TYPES: [PackType; 9] = [
         format: Format::Single(Codec::None),
         single_file: true,
     },
+    PackType {
+        label: "7z",
+        suffix: ".7z",
+        format: Format::SevenZ,
+        single_file: false,
+    },
 ];
 
-const fn multi_indices() -> [usize; 5] {
-    let mut out = [0; 5];
+const fn multi_indices() -> [usize; 6] {
+    let mut out = [0; 6];
     let (mut i, mut n) = (0, 0);
     while i < ALL_TYPES.len() {
         if !ALL_TYPES[i].single_file {
@@ -100,17 +106,21 @@ const fn label_array<const N: usize>(indices: &[usize; N]) -> [&'static str; N] 
     out
 }
 
-const ALL_INDICES: [usize; 8] = [0, 1, 2, 3, 4, 5, 6, 7];
-const MULTI_INDICES: [usize; 5] = multi_indices();
+const ALL_INDICES: [usize; 9] = [0, 1, 2, 3, 4, 5, 6, 7, 9];
+const MULTI_INDICES: [usize; 6] = multi_indices();
+const PW_INDICES: [usize; 2] = [0, 9]; // zip, 7z (password-capable formats)
 const AGE_MULTI_INDICES: [usize; 2] = [4, 2]; // tar.gz, tar.xz
 const AGE_SINGLE_INDICES: [usize; 3] = [4, 2, 8]; // tar.gz, tar.xz, none
-const TYPE_LABELS: [&str; 8] = label_array(&ALL_INDICES);
-const MULTI_TYPE_LABELS: [&str; 5] = label_array(&MULTI_INDICES);
+const TYPE_LABELS: [&str; 9] = label_array(&ALL_INDICES);
+const MULTI_TYPE_LABELS: [&str; 6] = label_array(&MULTI_INDICES);
+const PW_TYPE_LABELS: [&str; 2] = label_array(&PW_INDICES);
 const AGE_MULTI_TYPE_LABELS: [&str; 2] = label_array(&AGE_MULTI_INDICES);
 const AGE_SINGLE_TYPE_LABELS: [&str; 3] = label_array(&AGE_SINGLE_INDICES);
 
 const ZIP_LEVEL_LABELS: &[&str] = &["-0 (store)", "-1", "-6 (default)", "-9 (max)"];
 const ZIP_LEVEL_VALS: &[u32] = &[0, 1, 6, 9];
+const SEVENZ_LEVEL_LABELS: &[&str] = &["-1 (fast)", "-5", "-6 (default)", "-9 (max)"];
+const SEVENZ_LEVEL_VALS: &[u32] = &[1, 5, 6, 9];
 const GZ_LEVEL_LABELS: &[&str] = &["-0 (no compression)", "-1", "-6 (default)", "-9 (max)"];
 const GZ_LEVEL_VALS: &[u32] = &[0, 1, 6, 9];
 const BZ2_LEVEL_LABELS: &[&str] = &["-1", "-6 (default)", "-9"];
@@ -123,6 +133,7 @@ const XZ_LEVEL_EXTREME: &[bool] = &[false, false, false, true];
 fn level_table(f: Format) -> Option<(&'static [&'static str], &'static [u32], usize)> {
     match f {
         Format::Zip => Some((ZIP_LEVEL_LABELS, ZIP_LEVEL_VALS, 2)),
+        Format::SevenZ => Some((SEVENZ_LEVEL_LABELS, SEVENZ_LEVEL_VALS, 2)),
         Format::Tar(Codec::Gz) | Format::Single(Codec::Gz) | Format::TarAge(Codec::Gz) => {
             Some((GZ_LEVEL_LABELS, GZ_LEVEL_VALS, 2))
         }
@@ -140,7 +151,6 @@ fn level_table(f: Format) -> Option<(&'static [&'static str], &'static [u32], us
         | Format::TarAge(Codec::Zst | Codec::Lz4 | Codec::Br)
         | Format::Single(Codec::Zst | Codec::Lz4 | Codec::Br)
         | Format::Rar
-        | Format::SevenZ
         | Format::Cab
         | Format::Deb
         | Format::Rpm => None,
@@ -151,7 +161,10 @@ fn default_level_idx_for(f: Format) -> usize {
     level_table(f).map_or(0, |(_, _, d)| d)
 }
 
-fn type_indices(single_file: bool, age: bool) -> &'static [usize] {
+fn type_indices(single_file: bool, age: bool, password: bool) -> &'static [usize] {
+    if password {
+        return &PW_INDICES;
+    }
     match (single_file, age) {
         (true, false) => &ALL_INDICES,
         (false, false) => &MULTI_INDICES,
@@ -171,8 +184,11 @@ pub struct PackForm {
     pub type_idx: usize,
     pub level_idx: usize,
     /// 0 File name, 1 Type, 2 Folder, 3 Compression (hidden for `tar` and age `none`),
-    /// 4 Encrypt with age, 5 Public key (only when `age`).
+    /// 4 Encrypt with password, 5 Password (only when `password`),
+    /// 6 Encrypt with age, 7 Public key (only when `age`).
     pub focus: usize,
+    pub password: bool,
+    pub password_text: LineEdit,
     pub age: bool,
     pub pub_key: LineEdit,
     /// Recent public key paths, newest first (snapshot for Ctrl+Up/Down and the dropdown).
@@ -194,6 +210,9 @@ impl PackForm {
     }
 
     pub fn type_labels(&self) -> &'static [&'static str] {
+        if self.password {
+            return &PW_TYPE_LABELS;
+        }
         match (self.single_file, self.age) {
             (true, false) => &TYPE_LABELS,
             (false, false) => &MULTI_TYPE_LABELS,
@@ -222,9 +241,23 @@ impl PackForm {
         match self.focus {
             0 => Some(&mut self.name),
             2 => Some(&mut self.folder),
-            5 if self.age => Some(&mut self.pub_key),
+            5 if self.password => {
+                self.password_text.secret = true;
+                Some(&mut self.password_text)
+            }
+            7 if self.age => Some(&mut self.pub_key),
             _ => None,
         }
+    }
+
+    /// Stars-only copy for `draw` (password never goes into the widget).
+    pub fn password_view(&self) -> LineEdit {
+        masked_view(&self.password_text)
+    }
+
+    /// Masked password row currently has focus (draw drops stray `field_active` then).
+    pub fn password_focused(&self) -> bool {
+        self.password && self.focus == 5
     }
 
     pub(super) fn pub_key_source(&self) -> PathBuf {
@@ -244,11 +277,13 @@ impl PackForm {
     }
 
     fn row_hidden(&self, i: usize) -> bool {
-        (i == 3 && self.level_labels().is_none()) || (i == 5 && !self.age)
+        (i == 3 && self.level_labels().is_none())
+            || (i == 5 && !self.password)
+            || (i == 7 && !self.age)
     }
 
     fn indices(&self) -> &'static [usize] {
-        type_indices(self.single_file, self.age)
+        type_indices(self.single_file, self.age, self.password)
     }
 
     fn type_def(&self) -> &'static PackType {
@@ -318,6 +353,9 @@ impl PackForm {
             _ => 0,
         };
         self.age = on;
+        if on {
+            self.password = false;
+        }
         self.type_idx = self
             .indices()
             .iter()
@@ -326,7 +364,27 @@ impl PackForm {
         if prev_all != Some(target_all) {
             self.level_idx = self.default_level_idx();
         }
-        if self.focus == 5 && !on {
+        if (self.focus == 7 && !on) || (self.focus == 5 && on) {
+            self.focus = 6;
+        }
+        self.sync_auto_name(was_none, self.is_none_age());
+        self.error = None;
+    }
+
+    pub(super) fn set_password(&mut self, on: bool) {
+        let was_none = self.is_none_age();
+        let prev_all = self.indices().get(self.type_idx).copied();
+        self.password = on;
+        if on {
+            self.age = false;
+        }
+        self.type_idx = prev_all
+            .and_then(|all| self.indices().iter().position(|&i| i == all))
+            .unwrap_or(0);
+        if self.indices().get(self.type_idx).copied() != prev_all {
+            self.level_idx = self.default_level_idx();
+        }
+        if (self.focus == 5 && !on) || (self.focus == 7 && on) {
             self.focus = 4;
         }
         self.sync_auto_name(was_none, self.is_none_age());
@@ -368,6 +426,11 @@ impl PackForm {
             } else {
                 None
             },
+            password: if self.password {
+                Some(self.password_text.text.as_bytes().to_vec())
+            } else {
+                None
+            },
         }
     }
 }
@@ -380,6 +443,8 @@ pub enum PackClick {
     CycleLevel,
     Type(usize),
     Level(usize),
+    Password(bool),
+    TogglePassword,
     Age(bool),
     ToggleAge,
     BrowseKey,
@@ -402,7 +467,7 @@ fn target_stem(one: &Path, is_dir: bool) -> String {
 }
 
 fn initial_type_idx(single_file: bool, remembered: &str) -> usize {
-    type_indices(single_file, false)
+    type_indices(single_file, false, false)
         .iter()
         .position(|&i| ALL_TYPES[i].suffix == remembered)
         .unwrap_or(0)
@@ -458,14 +523,22 @@ fn pack_field_key(form: &mut PackForm, key: KeyEvent) {
                 form.cycle_level(d);
             }
         }
-        4 if plain => match key.code {
-            KeyCode::Char(' ') | KeyCode::Left | KeyCode::Right => form.set_age(!form.age),
-            _ => {
-                if let Some(l) = form.line_mut() {
-                    edit_key(l, key);
-                }
+        4 if plain => {
+            if matches!(
+                key.code,
+                KeyCode::Char(' ') | KeyCode::Left | KeyCode::Right
+            ) {
+                form.set_password(!form.password);
             }
-        },
+        }
+        6 if plain => {
+            if matches!(
+                key.code,
+                KeyCode::Char(' ') | KeyCode::Left | KeyCode::Right
+            ) {
+                form.set_age(!form.age);
+            }
+        }
         _ => {
             if let Some(l) = form.line_mut() {
                 edit_key(l, key);
@@ -555,7 +628,7 @@ impl App {
             auto_stem.clone()
         };
         let type_idx = initial_type_idx(single_file, &self.pack_format);
-        let format = ALL_TYPES[type_indices(single_file, false)[type_idx]].format;
+        let format = ALL_TYPES[type_indices(single_file, false, false)[type_idx]].format;
         let level_idx = default_level_idx_for(format);
         let folder = LineEdit::from(self.pack_dir().to_string_lossy().into_owned());
         let pub_key_path = self.age_pub_hist.last().cloned().unwrap_or_default();
@@ -572,6 +645,8 @@ impl App {
             type_idx,
             level_idx,
             focus: 0,
+            password: false,
+            password_text: LineEdit::default(),
             age: false,
             pub_key,
             pub_hist,
@@ -595,22 +670,23 @@ impl App {
                 }
                 return;
             }
-            KeyCode::F(2) if form.focus == 5 && form.age => self.browse_pack_key(&mut form),
+            KeyCode::F(2) if form.focus == 7 && form.age => self.browse_pack_key(&mut form),
             KeyCode::Up | KeyCode::Down
-                if form.focus == 5 && form.age && key.modifiers.contains(KeyModifiers::CONTROL) =>
+                if form.focus == 7 && form.age && key.modifiers.contains(KeyModifiers::CONTROL) =>
             {
                 form.step_pub_history(key.code == KeyCode::Down);
             }
             KeyCode::Tab | KeyCode::Down => {
-                let last = if form.age { 6 } else { 5 };
+                // step_focus always returns endpoints: end on Age (6) or Public key (7), never hidden
+                let end = if form.age { 8 } else { 7 };
                 let focus = form.focus;
-                form.focus = step_focus(0..last, focus, 1, |i| form.row_hidden(i));
+                form.focus = step_focus(0..end, focus, 1, |i| form.row_hidden(i));
                 form.error = None;
             }
             KeyCode::BackTab | KeyCode::Up => {
-                let last = if form.age { 6 } else { 5 };
+                let end = if form.age { 8 } else { 7 };
                 let focus = form.focus;
-                form.focus = step_focus(0..last, focus, -1, |i| form.row_hidden(i));
+                form.focus = step_focus(0..end, focus, -1, |i| form.row_hidden(i));
                 form.error = None;
             }
             _ => pack_field_key(&mut form, key),
@@ -632,7 +708,7 @@ impl App {
     fn pack_click_in(&mut self, click: PackClick, form: &mut PackForm) {
         match click {
             PackClick::Focus(r) => {
-                if r < 6 && !form.row_hidden(r) {
+                if r < 8 && !form.row_hidden(r) {
                     form.focus = r;
                 }
             }
@@ -666,12 +742,21 @@ impl App {
                     form.error = None;
                 }
             }
-            PackClick::Age(on) => {
+            PackClick::Password(on) => {
                 form.focus = 4;
+                form.set_password(on);
+            }
+            PackClick::TogglePassword => {
+                form.focus = 4;
+                let on = !form.password;
+                form.set_password(on);
+            }
+            PackClick::Age(on) => {
+                form.focus = 6;
                 form.set_age(on);
             }
             PackClick::ToggleAge => {
-                form.focus = 4;
+                form.focus = 6;
                 let on = !form.age;
                 form.set_age(on);
             }
@@ -681,7 +766,7 @@ impl App {
             PackClick::PickPubHistory(i) => {
                 if let Some(p) = form.pub_hist.get(i).cloned() {
                     form.set_pub_key_path(p);
-                    form.focus = 5;
+                    form.focus = 7;
                 }
             }
         }
@@ -692,6 +777,9 @@ impl App {
         let ft = form.folder.text.as_str();
         if ft.is_empty() {
             return Err("Folder is empty".into());
+        }
+        if form.password && form.password_text.text.is_empty() {
+            return Err("Password is empty".into());
         }
         let pub_path = if form.age {
             let p = form.pub_key_source();
@@ -722,6 +810,8 @@ impl App {
         let check_pub = pub_path.clone();
         let mut form_box = Box::new(form.clone());
         form_box.error = None;
+        // password already lives in `opts` for the pack worker; drop the form's copy
+        form_box.password_text = LineEdit::default();
         self.spawn("Checking", dest, u64::MAX, false, move |_p, _c| {
             let check = pack_fs_check(&dest_dir, &check_dest, check_pub.as_deref());
             Done::PackChecked(PackCheckOut {
@@ -788,8 +878,8 @@ impl App {
     }
 
     /// Alt+F6: asks the directory the marked archives (else the cursor one) are unpacked into;
-    /// with any `.age` archive marked, one identity key dialog comes first; encrypted `.rar` /
-    /// `.7z` also bring up the password prompt (both prompts when both are marked).
+    /// with any `.age` archive marked, one identity key dialog comes first; encrypted `.zip` /
+    /// `.rar` / `.7z` also bring up the password prompt (both prompts when both are marked).
     pub(super) fn unpack_open(&mut self) {
         let archives = self.marked_archives();
         if archives.is_empty() {
@@ -807,7 +897,7 @@ impl App {
 
     /// Alt+Shift+F6: each marked archive into a new directory next to it, named after the
     /// archive without its ending (`logs.tar.gz` into `logs/`), without asking (except age
-    /// identity key or `.rar` / `.7z` password).
+    /// identity key or `.zip` / `.rar` / `.7z` password).
     pub(super) fn unpack_here(&mut self) {
         let archives = self.marked_archives();
         if archives.is_empty() {
@@ -908,12 +998,12 @@ mod tests {
         assert_eq!(
             TYPE_LABELS,
             [
-                "zip", "xz", "tar.xz", "tar", "tar.gz", "tar.bz2", "gz", "bz2"
+                "zip", "xz", "tar.xz", "tar", "tar.gz", "tar.bz2", "gz", "bz2", "7z"
             ]
         );
         assert_eq!(
             MULTI_TYPE_LABELS,
-            ["zip", "tar.xz", "tar", "tar.gz", "tar.bz2"]
+            ["zip", "tar.xz", "tar", "tar.gz", "tar.bz2", "7z"]
         );
         for (i, t) in ALL_TYPES.iter().take(8).enumerate() {
             assert_eq!(TYPE_LABELS[i], t.label);
@@ -944,7 +1034,7 @@ mod tests {
             ["-0 (store)", "-1", "-6 (default)", "-9 (max)"]
         );
 
-        let multi_cases: [(usize, &str, Option<usize>, &[&str]); 5] = [
+        let multi_cases: [(usize, &str, Option<usize>, &[&str]); 6] = [
             (
                 0,
                 ".zip",
@@ -960,6 +1050,12 @@ mod tests {
                 &["-0 (no compression)", "-1", "-6 (default)", "-9 (max)"],
             ),
             (4, ".tar.bz2", Some(1), &["-1", "-6 (default)", "-9"]),
+            (
+                5,
+                ".7z",
+                Some(2),
+                &["-1 (fast)", "-5", "-6 (default)", "-9 (max)"],
+            ),
         ];
         for (idx, suffix, def, labels) in multi_cases {
             app.pack_click(PackClick::Type(idx));
@@ -1045,6 +1141,7 @@ mod tests {
         settle(&mut app);
         cursor_on(&mut app, "d.zip");
         with(&mut app, KeyCode::F(6), KeyModifiers::ALT);
+        wait(&mut app);
         let Mode::Transfer(Op::Unpack, _, l) = &mut app.mode else {
             panic!("no unpack prompt");
         };
@@ -1055,6 +1152,7 @@ mod tests {
         assert_eq!(std::fs::read(src.path().join("out/d/f.txt")).unwrap(), b"f");
         // again: d exists in out, nothing is overwritten, the error is shown
         with(&mut app, KeyCode::F(6), KeyModifiers::ALT);
+        wait(&mut app);
         let Mode::Transfer(_, _, l) = &mut app.mode else {
             panic!("no unpack prompt");
         };
@@ -1258,7 +1356,7 @@ mod tests {
         cursor_on(&mut app, "d");
         alt_f5(&mut app);
 
-        // pick tar: Level row (3) hidden, Tab skips it both ways; rows: 0 Name, 1 Type, 2 Folder, 4 Age
+        // pick tar: Level row (3) hidden, Tab skips it; rows: 0 Name, 1 Type, 2 Folder, 4 Password chk
         app.pack_click(PackClick::Type(2));
         assert_eq!(form(&app).suffix(), ".tar");
         app.pack_click(PackClick::Focus(3)); // hidden row cannot be focused
@@ -1266,7 +1364,7 @@ mod tests {
         key(&mut app, KeyCode::Tab);
         assert_eq!(form(&app).focus, 2); // Folder
         key(&mut app, KeyCode::Tab);
-        assert_eq!(form(&app).focus, 4); // Age checkbox (Level skipped)
+        assert_eq!(form(&app).focus, 4); // Encrypt with password checkbox (Level skipped)
         key(&mut app, KeyCode::Up);
         assert_eq!(form(&app).focus, 2);
         key(&mut app, KeyCode::Up);
@@ -1276,12 +1374,12 @@ mod tests {
         key(&mut app, KeyCode::BackTab);
         assert_eq!(form(&app).focus, 1);
 
-        // Left on Type wraps to last type (tar.bz2, 5 items: index 4)
+        // Left on Type wraps to last type (7z, 6 multi items: index 5)
         app.pack_click(PackClick::Type(0));
         assert_eq!(form(&app).suffix(), ".zip");
         key(&mut app, KeyCode::Left);
-        assert_eq!(form(&app).suffix(), ".tar.bz2");
-        assert_eq!(form(&app).level_idx, 1);
+        assert_eq!(form(&app).suffix(), ".7z");
+        assert_eq!(form(&app).level_idx, 2);
         key(&mut app, KeyCode::Right);
         assert_eq!(form(&app).suffix(), ".zip");
         key(&mut app, KeyCode::Char(' '));
@@ -1539,5 +1637,207 @@ mod tests {
             "cancelled preflight saved pack_format"
         );
         assert!(!dst.path().join("cfg/settings").exists());
+    }
+
+    #[test]
+    fn pack_password_checkbox_narrows_type_focus_and_excludes_age() {
+        let (src, dst) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+        std::fs::create_dir(src.path().join("d")).unwrap();
+        let mut app = two_panels(src.path(), dst.path());
+        settle(&mut app);
+        cursor_on(&mut app, "d");
+        alt_f5(&mut app);
+        assert!(!form(&app).password);
+
+        app.pack_click(PackClick::Password(true));
+        assert!(form(&app).password && !form(&app).age);
+        assert_eq!(form(&app).focus, 4);
+        assert_eq!(form(&app).type_labels(), ["zip", "7z"]);
+        assert_eq!(form(&app).suffix(), ".zip");
+
+        // Tab order with Level shown and password on (age pub key row 7 hidden): 0,1,2,3,4,5,6
+        app.pack_click(PackClick::Focus(0));
+        for want in [1, 2, 3, 4, 5, 6, 6] {
+            key(&mut app, KeyCode::Tab);
+            assert_eq!(form(&app).focus, want);
+        }
+        for want in [5, 4, 3, 2, 1, 0, 0] {
+            key(&mut app, KeyCode::BackTab);
+            assert_eq!(form(&app).focus, want);
+        }
+
+        // keyboard Space / arrows toggle row 4, Ctrl+Left does not
+        app.pack_click(PackClick::Focus(4));
+        key(&mut app, KeyCode::Char(' '));
+        assert!(!form(&app).password);
+        assert_eq!(form(&app).type_labels(), MULTI_TYPE_LABELS);
+        key(&mut app, KeyCode::Right);
+        assert!(form(&app).password);
+        with(&mut app, KeyCode::Left, KeyModifiers::CONTROL);
+        assert!(form(&app).password);
+
+        // 7z stays selected when toggling password on and off
+        app.pack_click(PackClick::Password(false));
+        app.pack_click(PackClick::Type(type_index(&app, ".7z")));
+        assert_eq!(form(&app).suffix(), ".7z");
+        assert_eq!(
+            form(&app).level_labels().unwrap(),
+            ["-1 (fast)", "-5", "-6 (default)", "-9 (max)"]
+        );
+        app.pack_click(PackClick::Password(true));
+        assert_eq!(form(&app).suffix(), ".7z");
+        assert_eq!(form(&app).pack_options().format, Format::SevenZ);
+        app.pack_click(PackClick::Password(false));
+        assert_eq!(form(&app).suffix(), ".7z");
+
+        // mutual exclusion: password -> age -> password
+        app.pack_click(PackClick::ToggleAge);
+        assert!(form(&app).age && !form(&app).password);
+        assert_eq!(form(&app).suffix(), ".tar.gz.age");
+        app.pack_click(PackClick::Password(true));
+        assert!(form(&app).password && !form(&app).age);
+        assert_eq!(form(&app).type_labels(), ["zip", "7z"]);
+        assert_eq!(form(&app).suffix(), ".zip");
+        app.pack_click(PackClick::Focus(7)); // hidden pub key cannot be focused
+        assert_ne!(form(&app).focus, 7);
+    }
+
+    #[test]
+    fn pack_password_masked_row_takes_keys_paste_and_refuses_empty() {
+        let (src, dst) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+        std::fs::write(src.path().join("report.txt"), "x").unwrap();
+        let mut app = two_panels(src.path(), dst.path());
+        settle(&mut app);
+        cursor_on(&mut app, "report.txt");
+        alt_f5(&mut app);
+
+        app.pack_click(PackClick::Focus(5)); // hidden while password off
+        assert_eq!(form(&app).focus, 0);
+        app.pack_click(PackClick::TogglePassword);
+        app.pack_click(PackClick::Focus(5));
+        assert_eq!(form(&app).focus, 5);
+        assert!(form_mut(&mut app).line_mut().is_some_and(|l| l.secret));
+
+        app.on_paste("Sec".into());
+        crate::app::tests::type_keys(&mut app, "ret-1");
+        assert_eq!(form(&app).password_text.text, "Secret-1");
+        assert_eq!(form(&app).password_view().text, "********");
+        assert!(form(&app).password_view().secret);
+
+        // widget set_line on secret row moves caret only, never replaces secret with stars
+        app.set_line("********".into(), 2);
+        assert_eq!(form(&app).password_text.text, "Secret-1");
+        assert_eq!(form(&app).password_text.cur, 2);
+
+        // clear with Ctrl+U then Pack: empty password refused inline, nothing written
+        with(&mut app, KeyCode::Char('u'), KeyModifiers::CONTROL);
+        assert!(form(&app).password_text.text.is_empty());
+        key(&mut app, KeyCode::Enter);
+        wait(&mut app);
+        assert!(
+            matches!(&app.mode, Mode::Pack(f) if f.error.as_deref() == Some("Password is empty")),
+            "expected inline empty password error"
+        );
+        assert_eq!(std::fs::read_dir(dst.path()).unwrap().count(), 0);
+        assert_eq!(app.pack_format, ".zip");
+    }
+
+    #[test]
+    fn pack_password_zip_and_7z_roundtrip_and_plain_7z() {
+        let (src, dst) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+        std::fs::create_dir(src.path().join("d")).unwrap();
+        std::fs::write(src.path().join("d/f.txt"), "packed secret body").unwrap();
+        let mut app = two_panels(src.path(), dst.path());
+        app.config_dir = Some(src.path().join("cfg"));
+        settle(&mut app);
+
+        for (suffix, name, pw) in [
+            (".zip", "d.zip", "ZipPw-123-Secret"),
+            (".7z", "d.7z", "SevenPw-456-Secret"),
+        ] {
+            cursor_on(&mut app, "d");
+            alt_f5(&mut app);
+            app.pack_click(PackClick::Type(type_index(&app, suffix)));
+            app.pack_click(PackClick::Password(true));
+            app.pack_click(PackClick::Focus(5));
+            crate::app::tests::type_keys(&mut app, pw);
+            key(&mut app, KeyCode::Enter);
+            wait(&mut app);
+            assert!(matches!(app.mode, Mode::Normal), "{name} pack failed");
+            assert!(dst.path().join(name).is_file());
+            assert_eq!(app.pack_format, suffix);
+
+            // next Alt+F5 starts with password unchecked and clean field
+            key(&mut app, KeyCode::Esc);
+            alt_f5(&mut app);
+            assert_eq!(form(&app).suffix(), suffix);
+            assert!(!form(&app).password && form(&app).password_text.text.is_empty());
+            key(&mut app, KeyCode::Esc);
+
+            // unpack in dst panel: encrypted archive asks password, wrong rejected inline
+            app.active = 1;
+            cursor_on(&mut app, name);
+            with(&mut app, KeyCode::F(6), KeyModifiers::ALT);
+            wait(&mut app);
+            assert!(matches!(&app.mode, Mode::Password(f) if f.has_folder()));
+            crate::app::tests::type_keys(&mut app, "definitely-wrong");
+            key(&mut app, KeyCode::Enter);
+            wait(&mut app);
+            assert!(
+                matches!(&app.mode, Mode::Password(f) if f.error.as_deref() == Some("Wrong password"))
+            );
+            with(&mut app, KeyCode::Char('u'), KeyModifiers::CONTROL);
+            crate::app::tests::type_keys(&mut app, pw);
+            let out_dir = src.path().join(format!("unpacked{suffix}"));
+            key(&mut app, KeyCode::Tab); // Folder row
+            app.set_line(out_dir.to_string_lossy().into_owned(), 0);
+            key(&mut app, KeyCode::Enter);
+            wait(&mut app);
+            assert!(matches!(app.mode, Mode::Normal), "{name} unpack failed");
+            assert_eq!(
+                std::fs::read(out_dir.join("d/f.txt")).unwrap(),
+                b"packed secret body"
+            );
+            app.active = 0;
+        }
+
+        // plain 7z pack without password, then Alt+Shift+F6 unpacks without password prompt
+        cursor_on(&mut app, "d");
+        alt_f5(&mut app);
+        app.pack_click(PackClick::Type(type_index(&app, ".7z")));
+        app.pack_click(PackClick::Focus(0));
+        app.set_line("plain7".into(), 0);
+        key(&mut app, KeyCode::Enter);
+        wait(&mut app);
+        assert!(dst.path().join("plain7.7z").is_file());
+
+        app.active = 1;
+        cursor_on(&mut app, "plain7.7z");
+        with(
+            &mut app,
+            KeyCode::F(6),
+            KeyModifiers::ALT | KeyModifiers::SHIFT,
+        );
+        wait(&mut app);
+        assert!(matches!(app.mode, Mode::Normal), "plain 7z asked password");
+        assert_eq!(
+            std::fs::read(dst.path().join("plain7/d/f.txt")).unwrap(),
+            b"packed secret body"
+        );
+
+        // settings / session files never contain either password
+        app.save_session().unwrap();
+        let cfg = src.path().join("cfg");
+        for e in std::fs::read_dir(&cfg).into_iter().flatten().flatten() {
+            if e.path().is_file() {
+                let b = std::fs::read(e.path()).unwrap();
+                for pw in ["ZipPw-123-Secret", "SevenPw-456-Secret"] {
+                    assert!(
+                        !String::from_utf8_lossy(&b).contains(pw),
+                        "password in {e:?}"
+                    );
+                }
+            }
+        }
     }
 }

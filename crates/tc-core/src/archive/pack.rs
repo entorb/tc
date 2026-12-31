@@ -1,7 +1,7 @@
-//! Pack files and directories into a new archive (zip, tar, tar.gz / bz2 / xz, or one `.gz`,
+//! Pack files and directories into a new archive (zip, 7z, tar, tar.gz / bz2 / xz, or one `.gz`,
 //! `.bz2`, `.xz` file); the format is `PackOptions::format` (the target name should carry its
 //! suffix). Written to a `.tc-tmp-*` file next to the target, renamed into place only when
-//! complete; never replaces a file.
+//! complete; never replaces a file. Optional password encrypts zip or 7z with AES-256.
 
 use std::fs::{self, File};
 use std::io::{self, BufWriter, Read, Write};
@@ -39,15 +39,17 @@ impl<R: Read> Read for Feed<'_, R> {
     }
 }
 
-/// What to pack and how to compress it. `level`: zip `0` stores, `1..=9` deflate; gzip `0..=9`;
-/// bzip2 `1..=9`; xz preset `0..=9` (`extreme` adds `-e`); ignored for uncompressed tar and
-/// `Format::SingleAge`. `age_pub` is the recipient key file for the age formats.
-#[derive(Debug, Clone, PartialEq, Eq)]
+/// What to pack and how to compress it. `level`: zip `0` stores, `1..=9` deflate; 7z LZMA2 preset
+/// `0..=9`; gzip `0..=9`; bzip2 `1..=9`; xz preset `0..=9` (`extreme` adds `-e`); ignored for
+/// uncompressed tar and `Format::SingleAge`. `age_pub` is the recipient key file for the age formats.
+/// `password` encrypts `zip` (AES-256) or `7z` (AES-256 content and header); never logged or printed.
+#[derive(Clone, PartialEq, Eq)]
 pub struct PackOptions {
     pub format: Format,
     pub level: u32,
     pub extreme: bool,
     pub age_pub: Option<PathBuf>,
+    pub password: Option<Vec<u8>>,
 }
 
 impl Default for PackOptions {
@@ -57,7 +59,20 @@ impl Default for PackOptions {
             level: 6,
             extreme: false,
             age_pub: None,
+            password: None,
         }
+    }
+}
+
+impl std::fmt::Debug for PackOptions {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("PackOptions")
+            .field("format", &self.format)
+            .field("level", &self.level)
+            .field("extreme", &self.extreme)
+            .field("age_pub", &self.age_pub)
+            .field("password", &self.password.as_ref().map(|_| "<redacted>"))
+            .finish()
     }
 }
 
@@ -88,9 +103,9 @@ fn xz_options(level: u32, extreme: bool) -> lzma_rust2::XzOptions {
 
 fn level_valid(format: Format, level: u32) -> bool {
     let codec = match format {
-        Format::Zip => return level <= 9,
+        Format::Zip | Format::SevenZ => return level <= 9,
         Format::SingleAge => return true,
-        Format::Rar | Format::SevenZ | Format::Cab | Format::Deb | Format::Rpm => return false,
+        Format::Rar | Format::Cab | Format::Deb | Format::Rpm => return false,
         Format::Tar(c) | Format::Single(c) | Format::TarAge(c) => c,
     };
     match codec {
@@ -174,6 +189,14 @@ pub fn pack(
             opts.level
         )));
     }
+    if let Some(pw) = &opts.password {
+        if !opts.format.can_pack_password() {
+            return Err(err("password encryption is supported for zip and 7z only"));
+        }
+        if pw.is_empty() {
+            return Err(err("password must not be empty"));
+        }
+    }
     if fs::symlink_metadata(target).is_ok() {
         return Err(err(format!("{} exists", target.display())));
     }
@@ -202,14 +225,35 @@ pub fn pack(
         let name = utf8_name(name, src)?;
         walk(src, name.to_owned(), &skip, &mut items, cancel)?;
     }
-    let out = BufWriter::new(tmp.as_file().try_clone().map_err(io_err(tmp.path()))?);
+    let out = || -> Result<BufWriter<File>> {
+        Ok(BufWriter::new(
+            tmp.as_file().try_clone().map_err(io_err(tmp.path()))?,
+        ))
+    };
     let res = match opts.format {
-        Format::Zip => write_zip(&items, out, opts.level, progress, cancel),
-        Format::Tar(c) => write_tar(&items, Enc::new(c, out, &opts)?, progress, cancel).map(|_| ()),
-        Format::TarAge(c) => write_tar_age(&items, out, c, &opts, &recipients, progress, cancel),
+        Format::Zip => write_zip(
+            &items,
+            out()?,
+            opts.level,
+            opts.password.as_deref(),
+            progress,
+            cancel,
+        ),
+        Format::SevenZ => write_sevenz(
+            &items,
+            out()?,
+            opts.level,
+            opts.password.as_deref(),
+            progress,
+            cancel,
+        ),
+        Format::Tar(c) => {
+            write_tar(&items, Enc::new(c, out()?, &opts)?, progress, cancel).map(|_| ())
+        }
+        Format::TarAge(c) => write_tar_age(&items, out()?, c, &opts, &recipients, progress, cancel),
         Format::Single(c) => match items.as_slice() {
             [one] if one.meta.is_file() => {
-                write_single(one, Enc::new(c, out, &opts)?, progress, cancel).map(|_| ())
+                write_single(one, Enc::new(c, out()?, &opts)?, progress, cancel).map(|_| ())
             }
             _ => Err(err(
                 "compresses one file only: use .tar.gz etc. for several",
@@ -217,11 +261,11 @@ pub fn pack(
         },
         Format::SingleAge => match items.as_slice() {
             [one] if one.meta.is_file() => {
-                write_single_age(one, out, &recipients, progress, cancel)
+                write_single_age(one, out()?, &recipients, progress, cancel)
             }
             _ => Err(err("age single-file format packs one regular file only")),
         },
-        Format::Rar | Format::SevenZ | Format::Cab | Format::Deb | Format::Rpm => {
+        Format::Rar | Format::Cab | Format::Deb | Format::Rpm => {
             Err(err("format is read-only: unpack only"))
         }
     };
@@ -281,7 +325,7 @@ fn feed<'a>(
     progress: &'a AtomicU64,
     cancel: &'a AtomicBool,
 ) -> Result<Feed<'a, File>> {
-    let r = File::open(path).map_err(io_err(path))?;
+    let r = crate::ops::open_regular(path).map_err(io_err(path))?;
     Ok(Feed {
         r,
         progress,
@@ -335,6 +379,7 @@ fn write_zip(
     items: &[Item],
     out: impl Write + io::Seek,
     level: u32,
+    password: Option<&[u8]>,
     progress: &AtomicU64,
     cancel: &AtomicBool,
 ) -> Result<()> {
@@ -349,6 +394,9 @@ fn write_zip(
             .compression_method(method)
             .compression_level(cl)
             .large_file(it.meta.len() >= u64::from(u32::MAX));
+        if let Some(pw) = password {
+            o = o.with_aes_encryption_bytes(zip::AesMode::Aes256, pw);
+        }
         if let Some(t) = it.meta.modified().ok().and_then(zip_time) {
             o = o.last_modified_time(t);
         }
@@ -367,6 +415,87 @@ fn write_zip(
         } else {
             z.start_file(&it.name, o).map_err(err)?;
             io::copy(&mut feed(&it.path, progress, cancel)?, &mut z).map_err(io_err(&it.path))?;
+        }
+    }
+    z.finish().map_err(err)?.flush().map_err(err)
+}
+
+fn sz_err(e: sevenz_rust2::Error) -> Error {
+    err(format!("7z: {e}"))
+}
+
+fn sevenz_entry(it: &Item) -> sevenz_rust2::ArchiveEntry {
+    use sevenz_rust2::{ArchiveEntry, NtTime};
+    let is_dir = it.meta.is_dir();
+    let mut e = if is_dir {
+        ArchiveEntry::new_directory(&it.name)
+    } else {
+        ArchiveEntry::new_file(&it.name)
+    };
+    if it.meta.file_type().is_symlink() {
+        // symlink target text lives in the stream; never follow the link
+        e.has_stream = true;
+        e.is_directory = false;
+    }
+    if let Ok(t) = it.meta.modified()
+        && let Ok(nt) = NtTime::try_from(t)
+    {
+        e.last_modified_date = nt;
+        e.has_last_modified_date = u64::from(nt) > 0;
+    }
+    e.has_windows_attributes = true;
+    e.windows_attributes = if is_dir { 0x10 } else { 0x20 };
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let mode = it.meta.permissions().mode();
+        e.windows_attributes |= 0x8000 | ((mode & 0xFFFF) << 16);
+    }
+    e
+}
+
+fn write_sevenz(
+    items: &[Item],
+    out: impl Write + io::Seek,
+    level: u32,
+    password: Option<&[u8]>,
+    progress: &AtomicU64,
+    cancel: &AtomicBool,
+) -> Result<()> {
+    use sevenz_rust2::encoder_options::{AesEncoderOptions, Lzma2Options};
+    let mut z = sevenz_rust2::ArchiveWriter::new(out).map_err(sz_err)?;
+    let lz = Lzma2Options::from_level(level);
+    // Chain order is coder order in the file: AES first, then LZMA2 (data compressed then encrypted).
+    let methods = match password {
+        Some(pw) => {
+            let pass = match std::str::from_utf8(pw) {
+                Ok(s) => sevenz_rust2::Password::new(s),
+                Err(_) => sevenz_rust2::Password::from_raw(pw),
+            };
+            vec![AesEncoderOptions::new(pass).into(), lz.into()]
+        }
+        None => vec![lz.into()],
+    };
+    z.set_content_methods(methods);
+    for it in items {
+        if cancel.load(Ordering::Relaxed) {
+            return Err(Error::Cancelled);
+        }
+        let entry = sevenz_entry(it);
+        if it.meta.is_dir() {
+            z.push_archive_entry(entry, None::<io::Empty>)
+                .map_err(sz_err)?;
+        } else if it.meta.file_type().is_symlink() {
+            let to = fs::read_link(&it.path).map_err(io_err(&it.path))?;
+            let data = io::Cursor::new(to.to_string_lossy().into_owned().into_bytes());
+            z.push_archive_entry(entry, Some(data)).map_err(sz_err)?;
+        } else {
+            // Like tar, fail if a file changed size since the scan instead of packing a partial file.
+            let data = Exact {
+                r: feed(&it.path, progress, cancel)?,
+                left: it.meta.len(),
+            };
+            z.push_archive_entry(entry, Some(data)).map_err(sz_err)?;
         }
     }
     z.finish().map_err(err)?.flush().map_err(err)
@@ -492,7 +621,7 @@ mod tests {
         let one = tmp.path().join("one.txt");
         fs::write(&one, "single").unwrap();
         let (p, c) = no();
-        for ext in ["zip", "tar", "tar.gz", "tar.bz2", "tar.xz"] {
+        for ext in ["zip", "7z", "tar", "tar.gz", "tar.bz2", "tar.xz"] {
             let target = tmp.path().join(format!("out.{ext}"));
             pack(&[d.clone(), one.clone()], &target, opts(&target), &p, &c).unwrap();
             let a = Archive::open(&target, &p, &c).unwrap();
@@ -523,6 +652,27 @@ mod tests {
             let bad = tmp.path().join(format!("d.{ext}"));
             assert!(pack(std::slice::from_ref(&d), &bad, opts(&bad), &p, &c).is_err());
             assert!(!bad.exists());
+        }
+    }
+
+    #[cfg(unix)] // FIFOs are Unix-only; mkfifo tool works on Linux and macOS
+    #[test]
+    fn fifo_single_pack_and_feed_refused_without_blocking() {
+        let tmp = tempfile::tempdir().unwrap();
+        let fifo = tmp.path().join("pipe");
+        let made = std::process::Command::new("mkfifo")
+            .arg(&fifo)
+            .status()
+            .unwrap();
+        assert!(made.success());
+        let (p, c) = no();
+        let target = tmp.path().join("pipe.gz");
+        assert!(pack(std::slice::from_ref(&fifo), &target, opts(&target), &p, &c).is_err());
+        assert!(!target.exists());
+        assert!(feed(&fifo, &p, &c).is_err());
+        for e in fs::read_dir(tmp.path()).unwrap() {
+            let n = e.unwrap().file_name();
+            assert!(!n.to_string_lossy().starts_with(".tc-tmp-"));
         }
     }
 
@@ -903,6 +1053,269 @@ mod tests {
             .read_to_string(&mut s)
             .unwrap();
         assert_eq!(s, "raw payload");
+    }
+
+    fn unhex(s: &str) -> Vec<u8> {
+        let b: Vec<u8> = s.bytes().filter(|b| !b.is_ascii_whitespace()).collect();
+        (0..b.len())
+            .step_by(2)
+            .map(|i| u8::from_str_radix(std::str::from_utf8(&b[i..i + 2]).unwrap(), 16).unwrap())
+            .collect()
+    }
+
+    #[test]
+    fn password_pack_rejects_bad_options_without_creating_files() {
+        let tmp = tempfile::tempdir().unwrap();
+        let src = tmp.path().join("src.txt");
+        fs::write(&src, "hello").unwrap();
+        let (p, c) = no();
+        assert!(Format::Zip.can_pack_password() && Format::SevenZ.can_pack_password());
+        for f in [
+            Format::Rar,
+            Format::Tar(Codec::Gz),
+            Format::Single(Codec::Xz),
+            Format::SingleAge,
+        ] {
+            assert!(!f.can_pack_password(), "{f:?}");
+        }
+        let secret = b"SuperSecretPackPw".to_vec();
+        let shown = format!(
+            "{:?}",
+            PackOptions {
+                password: Some(secret.clone()),
+                ..PackOptions::default()
+            }
+        );
+        assert!(!shown.contains("SuperSecretPackPw"), "{shown}");
+
+        let cases = [
+            PackOptions {
+                format: Format::Tar(Codec::Gz),
+                password: Some(secret.clone()),
+                ..PackOptions::default()
+            },
+            PackOptions {
+                format: Format::Zip,
+                password: Some(Vec::new()),
+                ..PackOptions::default()
+            },
+            PackOptions {
+                format: Format::SevenZ,
+                password: Some(Vec::new()),
+                ..PackOptions::default()
+            },
+            PackOptions {
+                format: Format::SevenZ,
+                level: 10,
+                ..PackOptions::default()
+            },
+        ];
+        for (n, o) in cases.into_iter().enumerate() {
+            let target = tmp.path().join(format!("out{n}.bin"));
+            assert!(pack(std::slice::from_ref(&src), &target, o, &p, &c).is_err());
+            assert!(!target.exists());
+        }
+        assert_eq!(fs::read_dir(tmp.path()).unwrap().count(), 1);
+    }
+
+    #[test]
+    fn sevenz_pack_plain_and_password_roundtrip() {
+        let tmp = tempfile::tempdir().unwrap();
+        let d = tree(tmp.path());
+        let big: Vec<u8> = (0..200_000u32)
+            .map(|i| (i.wrapping_mul(31) % 251) as u8)
+            .collect();
+        fs::write(d.join("e/big.bin"), &big).unwrap();
+        let (p, c) = no();
+
+        let plain = tmp.path().join("plain.7z");
+        pack(std::slice::from_ref(&d), &plain, opts(&plain), &p, &c).unwrap();
+        assert!(!Archive::needs_password(&plain, &c).unwrap());
+        let a = Archive::open(&plain, &p, &c).unwrap();
+        a.unpack(&tmp.path().join("plain-out"), &p, &c).unwrap();
+        assert_eq!(
+            fs::read(tmp.path().join("plain-out/d/e/big.bin")).unwrap(),
+            big
+        );
+        assert!(tmp.path().join("plain-out/d/empty").is_dir());
+
+        let enc = tmp.path().join("enc.7z");
+        let pw = "Pässw0rd-7z-Secret";
+        pack(
+            std::slice::from_ref(&d),
+            &enc,
+            PackOptions {
+                format: Format::SevenZ,
+                level: 5,
+                password: Some(pw.as_bytes().to_vec()),
+                ..PackOptions::default()
+            },
+            &p,
+            &c,
+        )
+        .unwrap();
+        // header encrypted too: listing without password fails (PasswordRequired -> needs_password)
+        assert!(Archive::needs_password(&enc, &c).unwrap());
+        assert!(matches!(
+            Archive::verify_password(&enc, b"wrong-pass", &c).unwrap_err(),
+            Error::BadPassword
+        ));
+        Archive::verify_password(&enc, pw.as_bytes(), &c).unwrap();
+        assert!(Archive::open(&enc, &p, &c).is_err());
+        let a = Archive::open_with_keys(&enc, None, Some(pw.as_bytes().to_vec()), &p, &c).unwrap();
+        assert!(!format!("{a:?}").contains(pw));
+        a.unpack(&tmp.path().join("enc-out"), &p, &c).unwrap();
+        assert_eq!(
+            fs::read(tmp.path().join("enc-out/d/e/big.bin")).unwrap(),
+            big
+        );
+        assert_eq!(
+            fs::read(tmp.path().join("enc-out/d/top.txt")).unwrap(),
+            b"top"
+        );
+        assert!(tmp.path().join("enc-out/d/empty").is_dir());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn sevenz_pack_lists_symlinks_and_never_extracts_them() {
+        let tmp = tempfile::tempdir().unwrap();
+        let d = tmp.path().join("d");
+        fs::create_dir(&d).unwrap();
+        fs::write(d.join("real.txt"), b"real").unwrap();
+        std::os::unix::fs::symlink("real.txt", d.join("link")).unwrap();
+        let (p, c) = no();
+        for (name, password) in [("s.7z", None), ("sp.7z", Some(b"pw7".to_vec()))] {
+            let target = tmp.path().join(name);
+            pack(
+                std::slice::from_ref(&d),
+                &target,
+                PackOptions {
+                    format: Format::SevenZ,
+                    password,
+                    ..PackOptions::default()
+                },
+                &p,
+                &c,
+            )
+            .unwrap();
+            let a = Archive::open_with_keys(&target, None, Some(b"pw7".to_vec()), &p, &c).unwrap();
+            assert!(a.list("").iter().any(|e| e.name == "d" && e.is_dir));
+            let sub = a.list("d");
+            let link = sub.iter().find(|e| e.name == "link").unwrap();
+            assert!(link.is_symlink, "{name} should list symlink");
+            let dest = tmp.path().join(format!("out-{name}"));
+            a.unpack(&dest, &p, &c).unwrap();
+            assert_eq!(fs::read(dest.join("d/real.txt")).unwrap(), b"real");
+            assert!(fs::symlink_metadata(dest.join("d/link")).is_err());
+        }
+    }
+
+    #[test]
+    fn zip_aes_password_pack_and_extract() {
+        let tmp = tempfile::tempdir().unwrap();
+        let d = tree(tmp.path());
+        let target = tmp.path().join("enc.zip");
+        let pw = "Zq9-Zip-Secret-Ä";
+        let (p, c) = no();
+        pack(
+            std::slice::from_ref(&d),
+            &target,
+            PackOptions {
+                format: Format::Zip,
+                password: Some(pw.as_bytes().to_vec()),
+                ..PackOptions::default()
+            },
+            &p,
+            &c,
+        )
+        .unwrap();
+        assert!(Archive::needs_password(&target, &c).unwrap());
+        assert!(matches!(
+            Archive::verify_password(&target, b"nope", &c).unwrap_err(),
+            Error::BadPassword
+        ));
+        Archive::verify_password(&target, pw.as_bytes(), &c).unwrap();
+
+        // without password listing works, extraction fails and leaves no partial file
+        let a = Archive::open(&target, &p, &c).unwrap();
+        assert!(
+            a.extract("d/top.txt", &tmp.path().join("x.txt"), u64::MAX, &p, &c)
+                .is_err()
+        );
+        assert!(!tmp.path().join("x.txt").exists());
+
+        // right password unpacks all; wrong password on extract fails cleanly
+        let a =
+            Archive::open_with_keys(&target, None, Some(pw.as_bytes().to_vec()), &p, &c).unwrap();
+        let out = tmp.path().join("out");
+        a.unpack(&out, &p, &c).unwrap();
+        assert_eq!(fs::read(out.join("d/top.txt")).unwrap(), b"top");
+        assert_eq!(fs::read(out.join("d/e/deep.txt")).unwrap(), b"deep");
+        let bad = Archive::open_with_keys(&target, None, Some(b"bad".to_vec()), &p, &c).unwrap();
+        assert!(
+            bad.extract("d/top.txt", &tmp.path().join("y.txt"), u64::MAX, &p, &c)
+                .is_err()
+        );
+        assert!(!tmp.path().join("y.txt").exists());
+    }
+
+    // 155-byte classic ZipCrypto zip (Deflate, entry `secret.txt`), verified with Python zipfile.
+    const ZIP_CRYPTO_HEX: &str = "504b03041400010808002150c258c3c25fbc25000000170000000a0000007365637265742e7478740e43b00cb13e5e9da766155c4ba15a782b3f60a7d89bb08d73474eb17727dbb30b7278da07504b010214001400010808002150c258c3c25fbc25000000170000000a00000000000000000000000000000000007365637265742e747874504b05060000000001000100380000004d0000000000";
+
+    #[test]
+    fn zipcrypto_fixture_verifies_and_unpacks() {
+        let tmp = tempfile::tempdir().unwrap();
+        let file = tmp.path().join("legacy.zip");
+        fs::write(&file, unhex(ZIP_CRYPTO_HEX)).unwrap();
+        let (p, c) = no();
+        assert!(Archive::needs_password(&file, &c).unwrap());
+        Archive::verify_password(&file, b"Zq9-Zip-Secret", &c).unwrap();
+        assert!(matches!(
+            Archive::verify_password(&file, b"definitely-wrong", &c).unwrap_err(),
+            Error::BadPassword
+        ));
+
+        let a =
+            Archive::open_with_keys(&file, None, Some(b"Zq9-Zip-Secret".to_vec()), &p, &c).unwrap();
+        a.unpack(&tmp.path().join("ok"), &p, &c).unwrap();
+        assert_eq!(
+            fs::read(tmp.path().join("ok/secret.txt")).unwrap(),
+            b"zip crypto secret body\n"
+        );
+
+        let bad = Archive::open_with_keys(&file, None, Some(b"definitely-wrong".to_vec()), &p, &c)
+            .unwrap();
+        assert!(bad.unpack(&tmp.path().join("bad"), &p, &c).is_err());
+        assert!(!tmp.path().join("bad/secret.txt").exists());
+    }
+
+    #[test]
+    fn zip_mixed_plain_and_aes_entries_extract_together() {
+        let tmp = tempfile::tempdir().unwrap();
+        let file = tmp.path().join("mixed.zip");
+        let f = File::create(&file).unwrap();
+        let mut z = zip::ZipWriter::new(f);
+        z.start_file("plain.txt", zip::write::SimpleFileOptions::default())
+            .unwrap();
+        z.write_all(b"plain body").unwrap();
+        z.start_file(
+            "enc.txt",
+            zip::write::SimpleFileOptions::default()
+                .with_aes_encryption(zip::AesMode::Aes256, "pw123"),
+        )
+        .unwrap();
+        z.write_all(b"encrypted body").unwrap();
+        z.finish().unwrap();
+
+        let (p, c) = no();
+        assert!(Archive::needs_password(&file, &c).unwrap());
+        Archive::verify_password(&file, b"pw123", &c).unwrap();
+        let a = Archive::open_with_keys(&file, None, Some(b"pw123".to_vec()), &p, &c).unwrap();
+        let out = tmp.path().join("out");
+        a.unpack(&out, &p, &c).unwrap();
+        assert_eq!(fs::read(out.join("plain.txt")).unwrap(), b"plain body");
+        assert_eq!(fs::read(out.join("enc.txt")).unwrap(), b"encrypted body");
     }
 
     #[test]

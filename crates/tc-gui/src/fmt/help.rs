@@ -22,10 +22,11 @@ Ctrl+P          PROCESSES (like btop / task manager), of the
 Tab             switch panel
 Enter           open directory, archive or file (default app;
                 .log .csv .tsv .db .sqlite .sqlite3: tc's viewer;
-                .age / encrypted .rar / .7z ask key or password)
+                office .docx etc.: office app, Right browses zip;
+                .age / encrypted .zip .rar .7z ask key or password)
 Backspace       parent directory
 Left            parent directory
-Right           open directory or archive
+Right           open directory or archive (office files too)
 Up/Down         move cursor
 PgUp/PgDn       page up / down
 Home/End        first / last entry
@@ -193,27 +194,31 @@ Hard link       (F9 File) same for a hard link; files only
 Alt+F5          pack marked entries (else the cursor one) in
                 the pack dialog (F1 there): file name with the
                 chosen suffix appended, editable folder (default
-                the other panel's), type dropdown (zip, xz, tar.xz,
-                tar, tar.gz, tar.bz2, gz, bz2; gz / bz2 / xz take
-                one file only and are hidden otherwise), level
-                dropdown where supported; Encrypt with age check
-                box narrows Type to tar.gz / tar.xz (and none for
-                one file -> .age), suffixes .tar.gz.age, .tar.xz.age,
-                .age, and takes a public key file (F2 Browse, Ctrl+Up
-                / Ctrl+Down or ⏷ history); last inner type remem-
-                bered (age starts unchecked); never replaces a
-                file; local panels only
+                the other panel's), type dropdown (zip, 7z, xz,
+                tar.xz, tar, tar.gz, tar.bz2, gz, bz2; gz / bz2 /
+                xz one regular file only and hidden otherwise),
+                level dropdown where supported; Encrypt with
+                password checkbox (above age) narrows Type to zip
+                / 7z (AES-256) and adds a masked Password row;
+                Encrypt with age checkbox narrows Type to tar.gz
+                / tar.xz (and none for one file -> .age, suffixes
+                .tar.gz.age, .tar.xz.age, .age) and takes a public
+                key file (F2 Browse, Ctrl+Up / Ctrl+Down or ⏷
+                history); checkboxes exclude each other; last
+                inner type remembered (both start unchecked,
+                password never saved); never replaces a file;
+                local panels only
 Alt+F6          unpack marked archives (else the cursor one) into
                 a directory, by default the other panel's; refuses
                 when a top-level name exists there; links skipped;
                 if any .age archive is marked, one identity key
                 dialog first (key + Folder together); encrypted
-                .rar / .7z ask for a password too
+                .zip / .rar / .7z ask for a password too
 Alt+Shift+F6    unpack each marked archive into a new directory
                 beside it, named without the ending (logs.tar.gz:
                 logs/); no question except identity key when any
                 marked archive is .age, or password when a marked
-                .rar / .7z is encrypted; refuses as Alt+F6
+                .zip / .rar / .7z is encrypted; refuses as Alt+F6
 Alt+Enter       properties of marked entries, else the cursor
                 entry (F9 File): Unix mode, owner, group;
                 elsewhere read-only; local panels only
@@ -357,32 +362,47 @@ Esc / F10       close";
 pub const HELP_PACK: &str = "\
 == Fields ==
 Tab / Shift+Tab  next / previous visible field (Up / Down too);
-                skips Compression on tar and age none, and Public
-                key when Encrypt with age is off
+                skips hidden Compression (tar, age none),
+                Password (Encrypt with password off) and
+                Public key (Encrypt with age off)
 Left/Right      previous / next choice on Type or Compression;
-                toggle Encrypt with age; move caret in text fields
-Space           next choice on Type or Compression, toggle Encrypt
-                with age, type a space in text fields
+                toggle Encrypt with password / Encrypt with
+                age; move caret in text fields
+Space           next choice on Type or Compression, toggle
+                Encrypt with password / Encrypt with age,
+                type a space in text fields
 F2              on Public key row: open native file picker
 Ctrl+Down       on Public key row: next older path from key history
 Ctrl+Up         on Public key row: next newer path from key history
-Click           a label focuses its field (Encrypt with age label
-                toggles, Type / Compression labels cycle); dropdown
-                picks a choice; Browse (F2) opens the file picker;
-                ⏷ lists earlier public key paths; buttons run Pack /
-                Cancel like Enter / Esc
+Click           a label focuses its field (Encrypt with password
+                and Encrypt with age labels toggle, Type /
+                Compression labels cycle); dropdown picks a
+                choice; Browse (F2) opens the file picker; ⏷
+                lists earlier public key paths; buttons run
+                Pack / Cancel like Enter / Esc
 
 == Options ==
-Type: zip, xz, tar.xz, tar, tar.gz, tar.bz2, gz, bz2. xz, gz and
-bz2 compress one regular file only (not a directory or link)
-and are only listed then. Switching Type resets Compression to
-that type's default.
+Type: zip, xz, tar.xz, tar, tar.gz, tar.bz2, gz, bz2, 7z. xz, gz
+and bz2 compress one regular file only (not a directory or
+link) and are only listed then. Switching Type resets
+Compression to that type's default.
 Compression levels (default marked, level 6):
 - zip: -0 (store, uncompressed), -1, -6 (default), -9 (max)
+- 7z: -1 (fast), -5, -6 (default), -9 (max)
 - gz: -0 (no compression), -1, -6 (default), -9 (max)
 - bz2: -1, -6 (default), -9 (levels 1 to 9, no 0)
 - xz: -0, -6 (default), -9, -9e (preset 9 with extreme settings)
 - tar: uncompressed, no Compression row
+Encrypt with password: checkbox directly above Encrypt with
+age. Narrows Type to zip and 7z (zip or 7z already chosen
+stays; other types switch to zip). Adds a masked Password row
+below itself (only * drawn; paste works; never saved or put
+in error reports); an empty password is refused on Pack.
+Mutually exclusive with Encrypt with age: checking one
+unchecks the other. Unchecking keeps zip / 7z Type. Writes
+AES-256 zip or AES-256 7z (content and header); AES-256 zip
+opens in 7-Zip / WinRAR, not in older Windows Explorer, macOS
+Archive Utility or Info-ZIP unzip.
 Encrypt with age: narrows Type to tar.gz and tar.xz (suffixes
 .tar.gz.age and .tar.xz.age, Compression row shown with the same
 gz / xz levels and defaults); for one regular file also none
@@ -392,7 +412,9 @@ tar.gz; unchecking age from none switches Type to zip. Inner
 Type is kept across toggling age while allowed. Single none
 auto name is the full file name (report.txt -> report.txt.age,
 inner entry report.txt) and reverts to report when leaving none
-if not manually edited.
+if not manually edited. Checking age unchecks password; rows
+are File name, Type, Folder, Compression, Encrypt with
+password, Password (when on), Encrypt with age, Public key.
 Public key file: existing plain text file with one or more public
 keys (age1... classic X25519 or age1pq... post-quantum), one per
 line; '#' comments and blank lines are skipped. Mixing classic
@@ -400,7 +422,8 @@ age1 and post-quantum age1pq recipients in one file is refused
 by age; put one kind per .pub file. Picked with Browse (F2) or
 F2 on the row, or typed/pasted; checked before packing starts.
 pack_format in settings remembers the inner Type suffix (age
-none remembers zip); Encrypt with age starts unchecked. Up to 10
+none remembers zip; 7z remembers .7z); both Encrypt checkboxes
+start unchecked. Up to 10
 recent public key paths are saved in settings (age_pub lines,
 oldest first on disk, newest prefilled) on Pack only; key file
 contents are never stored. Cancel / Esc saves nothing.
@@ -490,14 +513,15 @@ Click           a label focuses its row; buttons run Open /
                 Unpack / Cancel
 
 == Password ==
-Asked for .rar and .7z archives with encrypted headers or
-encrypted entries (unencrypted ones open or unpack without
-asking). Password is never saved to settings or history, never
-sent in error reports, and never drawn as text (only *). On OK
-the password is verified against every password-protected
-archive in the batch before anything is opened or written: a
-wrong password shows \"Wrong password\" inline and writes
-nothing. Esc / F10 / Cancel abort without saving anything.
+Asked for .zip, .rar and .7z archives with encrypted entries
+(or encrypted headers in 7z / rar; unencrypted ones open or
+unpack without asking; zip reads classic ZipCrypto and
+AES-256). Password is never saved to settings or history,
+never sent in error reports, and never drawn as text (only *).
+On OK the password is verified against every password-
+protected archive in the batch before anything is opened or
+written: a wrong password shows \"Wrong password\" inline and
+writes nothing. Esc / F10 / Cancel abort without saving.
 
 == Run ==
 Open (Enter, Right, double-click, or Ctrl+Left / Ctrl+Right on
@@ -516,7 +540,7 @@ key dialog comes first, then this one. Links are not extracted;
 refuses when a top-level name already exists there; source
 archives are never deleted or overwritten. Local panels only.
 
-F4 / Enter      open .rar / .7z archive in a panel, or unpack
+F4 / Enter      open .zip / .rar / .7z archive, or unpack
 Esc / F10       close";
 pub const HELP_FIND_FORM: &str = "\
 == Tabs ==

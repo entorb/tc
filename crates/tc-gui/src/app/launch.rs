@@ -5,15 +5,17 @@ use std::ffi::{OsStr, OsString};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU64};
-use tc_core::archive::{Format, TempDir};
+use tc_core::archive::{self, Format, TempDir};
 use tc_core::cmdline::{self, LineEdit};
 use tc_core::vfs::{self, Remote, Side};
 use tc_core::{Error, ops};
 
 impl App {
-    /// Regular file under the cursor that Enter hands to the desktop (archives open in the panel).
+    /// Regular file under the cursor that Enter hands to the desktop (archives open in the panel;
+    /// office `.docx` etc. still open in the office app on Enter, Right browses them).
     pub(super) fn default_open(&self) -> Option<PathBuf> {
-        self.current_file().filter(|p| Format::detect(p).is_none())
+        self.current_file()
+            .filter(|p| Format::detect(p).is_none() || archive::is_office_zip(p))
     }
 
     /// Enter on a file: tc's viewer for logs, CSV / TSV and SQLite, else the default application.

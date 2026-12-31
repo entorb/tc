@@ -198,6 +198,7 @@ fn fixture() -> Fixture {
             level: 6,
             extreme: false,
             age_pub: Some(p1),
+            password: None,
         },
         &p,
         &c,
@@ -241,11 +242,12 @@ fn pack_age_checkbox_click_narrows_type_and_keeps_modal_width() {
     frame(&ctx, &mut app, &mut look, vec![]);
     let out = frame(&ctx, &mut app, &mut look, vec![]);
     let lr = text_rect(&out, "Encrypt with age").expect("age label painted");
+    let pw_lr = text_rect(&out, "Encrypt with password").expect("password label painted");
     click_at(
         &ctx,
         &mut app,
         &mut look,
-        egui::pos2(lr.right() + 20.0, lr.center().y),
+        egui::pos2(pw_lr.right() + 20.0, lr.center().y),
     );
     assert!(
         pack_form(&app).age,
@@ -292,7 +294,7 @@ fn pack_pub_key_typing_browse_and_history_popup_mouse() {
 
     // label click focuses Public key row, then Event::Text types into its native text_box
     click_text(&ctx, &mut app, &mut look, "Public key");
-    assert_eq!(pack_form(&app).focus, 5);
+    assert_eq!(pack_form(&app).focus, 7);
     for _ in 0..4 {
         frame(&ctx, &mut app, &mut look, vec![]);
     }

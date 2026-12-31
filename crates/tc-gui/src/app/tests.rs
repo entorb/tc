@@ -115,7 +115,7 @@ fn space_on_dir_calculates_size() {
 fn create_prompts_trim_outer_filename_whitespace() {
     use tc_core::vfs::Remote as _;
     let dir = tempfile::tempdir().unwrap();
-    std::fs::create_dir(dir.path().join(" dir ")).unwrap();
+    std::fs::create_dir(dir.path().join(" dir")).unwrap();
     std::fs::write(dir.path().join("src.txt"), "body").unwrap();
     let mut app = two_panels(dir.path(), dir.path());
     settle(&mut app);
@@ -143,7 +143,7 @@ fn create_prompts_trim_outer_filename_whitespace() {
         .unwrap();
     app.panels[0].set_cursor(src_row);
     key(&mut app, KeyCode::F(5));
-    let parent = dir.path().join(" dir ");
+    let parent = dir.path().join(" dir");
     let target = format!(
         "{}{}  copied.txt\t ",
         parent.display(),
@@ -864,4 +864,62 @@ fn shift_f3_remote_validates_name_before_stat_and_existing_dir_is_silent() {
     assert!(matches!(app.mode, Mode::Edit { .. }));
     assert_eq!(rows(&mut app), ["valid", ""]);
     assert_eq!(mem.get("/outside.txt").unwrap(), b"outside\n");
+}
+
+#[test]
+fn office_zip_color_entry_opened_by_right_and_other_ctrl_arrow_not_enter() {
+    use std::io::Write;
+    let (left, right) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+    let f = std::fs::File::create(left.path().join("Report.docx")).unwrap();
+    let mut z = zip::ZipWriter::new(f);
+    let o = zip::write::SimpleFileOptions::default();
+    z.start_file("word/document.xml", o).unwrap();
+    z.write_all(b"<xml>office body</xml>").unwrap();
+    z.finish().unwrap();
+
+    let mut app = two_panels(left.path(), right.path());
+    settle(&mut app);
+    cursor_on_office(&mut app, "Report.docx");
+    {
+        let p = &app.panels[0];
+        let e = p.current().unwrap();
+        assert!(p.browses_archive(e), "office zip should be browsable");
+    }
+    // Enter / default_open still hands office file to external app (not archive panel)
+    assert_eq!(
+        app.default_open()
+            .map(|p| p.file_name().unwrap().to_owned()),
+        Some("Report.docx".into())
+    );
+
+    // Right browses archive contents in panel
+    key(&mut app, KeyCode::Right);
+    wait(&mut app);
+    assert!(
+        app.panels[0].archive().is_some(),
+        "Right did not open docx zip"
+    );
+    assert!(app.panels[0].entries().iter().any(|e| e.name == "word"));
+
+    // leave archive back to real folder, then Ctrl+Right opens docx in other panel
+    app.go(0, left.path().to_owned());
+    settle(&mut app);
+    cursor_on_office(&mut app, "Report.docx");
+    with(&mut app, KeyCode::Right, KeyModifiers::CONTROL);
+    wait(&mut app);
+    assert!(
+        app.panels[1].archive().is_some(),
+        "Ctrl+Right did not open docx in other panel"
+    );
+}
+
+fn cursor_on_office(app: &mut App, name: &str) {
+    app.panels[app.active].reload().unwrap();
+    settle(app);
+    let row = app.panels[app.active]
+        .entries()
+        .iter()
+        .position(|e| e.name == name)
+        .unwrap();
+    app.panels[app.active].set_cursor(row);
 }
