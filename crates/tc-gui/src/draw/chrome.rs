@@ -2,7 +2,7 @@ use super::widgets::line_edit;
 use super::{MUTED, SYNC_LEFT, SYNC_RIGHT, icons, mono};
 
 use eframe::egui::{self, Button, Id, RichText, ScrollArea, Sense, Ui};
-use tc_gui::app::{App, MENUS, Mode, TOOLBAR, ToolItem};
+use tc_gui::app::{App, Footer, MENUS, ModBar, Mode, TOOLBAR, ToolItem};
 use tc_gui::{KeyCode, KeyEvent, KeyModifiers};
 /// Top menu bar (F9 or click); the open group drops down below its title.
 /// True after a click beside the open menu: the caller closes it once the rest is drawn.
@@ -141,37 +141,83 @@ fn toolbar_group(ui: &mut Ui, app: &mut App, group: &[ToolItem]) {
     }
 }
 
-/// F-key bar; buttons are not focusable, so Tab and Space stay with the app.
-/// Holding Shift shows the Shift alternates; the tooltip is the key's F1 help.
+/// Bottom button bar kind for held egui modifiers: Ctrl includes macOS Cmd (like `keys::mods`).
+/// Ctrl+Alt (AltGr), Shift+Alt+Ctrl etc. map to `Other` (empty reserved row).
+pub(super) fn mod_bar(m: egui::Modifiers) -> ModBar {
+    match (m.shift, m.alt, m.ctrl || m.mac_cmd) {
+        (false, false, false) => ModBar::Normal,
+        (true, false, false) => ModBar::Shift,
+        (false, true, false) => ModBar::Alt,
+        (false, false, true) => ModBar::Ctrl,
+        (true, true, false) => ModBar::AltShift,
+        (true, false, true) => ModBar::CtrlShift,
+        _ => ModBar::Other,
+    }
+}
+
+/// F-key / modifier button bar; buttons are not focusable, so Tab and Space stay with the app.
+/// Holding Shift / Alt / Ctrl / Alt+Shift / Ctrl+Shift shows only that bar's bound buttons.
+/// A fixed row height keeps `Panel::bottom` and the main area from jumping when bars change.
 pub(super) fn footer(ui: &mut Ui, app: &mut App) {
-    let shift = ui.input(|i| i.modifiers.shift);
+    let bar = mod_bar(ui.input(|i| i.modifiers));
     let help = app.help_text().1;
-    ui.horizontal(|ui| {
-        for &item in app.footer_keys() {
-            let (label, code, mods) = if shift {
-                app.footer_shifted(item)
-            } else {
-                item
-            };
-            let text = match (&app.mode, code) {
-                (Mode::Sync(_), KeyCode::F(5)) => RichText::new(label).color(SYNC_LEFT),
-                (Mode::Sync(_), KeyCode::F(6)) => RichText::new(label).color(SYNC_RIGHT),
-                _ => RichText::new(label),
-            };
-            let tip = tc_gui::fmt::key_help(help, label);
-            let clicked = ui
-                .add_enabled(
-                    app.footer_enabled(code, mods),
-                    Button::new(text).sense(Sense::CLICK),
-                )
-                .on_hover_text(&tip)
-                .on_disabled_hover_text(&tip)
-                .clicked();
-            if clicked && app.footer_active() {
-                app.on_key(KeyEvent::new(code, mods));
-            }
-        }
-    });
+    let items = app.footer_bar(bar);
+    let row_h =
+        ui.spacing().interact_size.y.max(
+            ui.text_style_height(&egui::TextStyle::Body) + 2.0 * ui.spacing().button_padding.y,
+        );
+    let (_, rect) = ui.allocate_space(egui::vec2(ui.available_width(), row_h));
+    let mut row = ui.new_child(
+        egui::UiBuilder::new()
+            .max_rect(rect)
+            .layout(egui::Layout::left_to_right(egui::Align::Center)),
+    );
+    row.shrink_clip_rect(rect);
+    if bar == ModBar::Normal {
+        footer_buttons(&mut row, app, items, help, false);
+    } else {
+        // AlwaysHidden: a visible horizontal bar shrinks the inner rect and clips button bottoms
+        // (and animates on change). Wheel / touchpad still scrolls; outer `row` reserves `row_h`.
+        ScrollArea::horizontal()
+            .scroll_bar_visibility(egui::scroll_area::ScrollBarVisibility::AlwaysHidden)
+            .show(&mut row, |ui| {
+                footer_buttons(ui, app, items, help, true);
+            });
+    }
+}
+
+fn footer_buttons(ui: &mut Ui, app: &mut App, items: &Footer, help: &str, mod_bar: bool) {
+    for &item in items {
+        footer_button(ui, app, item, help, mod_bar);
+    }
+}
+
+fn footer_button(
+    ui: &mut Ui,
+    app: &mut App,
+    item: (&'static str, KeyCode, KeyModifiers),
+    help: &str,
+    mod_bar: bool,
+) {
+    let (label, code, mods) = item;
+    let text = match (&app.mode, code) {
+        (Mode::Sync(_), KeyCode::F(5)) => RichText::new(label).color(SYNC_LEFT),
+        (Mode::Sync(_), KeyCode::F(6)) => RichText::new(label).color(SYNC_RIGHT),
+        _ => RichText::new(label),
+    };
+    let tip = tc_gui::fmt::key_help(help, label);
+    let clicked = ui
+        .add_enabled(
+            app.footer_enabled(code, mods),
+            Button::new(text).sense(Sense::CLICK),
+        )
+        .on_hover_text(&tip)
+        .on_disabled_hover_text(&tip)
+        .clicked();
+    // Modifier bars are bound in this context and clickable inside dialogs too.
+    if clicked && (mod_bar || app.footer_active()) {
+        app.on_key(KeyEvent::new(code, mods));
+    }
 }
 
 /// Prompt and command being typed; only shown in command mode (`:`).

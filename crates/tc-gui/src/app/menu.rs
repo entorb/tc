@@ -4,7 +4,19 @@ use super::{App, Mode};
 use crate::{KeyCode, KeyEvent, KeyModifiers};
 
 /// Footer bar items of one screen: label, key sent when clicked.
-pub(super) type Footer = [(&'static str, KeyCode, KeyModifiers)];
+pub type Footer = [(&'static str, KeyCode, KeyModifiers)];
+
+/// Bottom button bar chosen by the held modifier keys (`draw/chrome.rs` maps egui modifiers).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ModBar {
+    Normal,
+    Shift,
+    Alt,
+    Ctrl,
+    AltShift,
+    CtrlShift,
+    Other,
+}
 
 pub(super) const fn f(label: &'static str, n: u8) -> (&'static str, KeyCode, KeyModifiers) {
     (label, KeyCode::F(n), KeyModifiers::NONE)
@@ -113,19 +125,161 @@ pub const FOOTER: [(&str, KeyCode, KeyModifiers); 10] = [
     ("F10 Quit", KeyCode::F(10), KeyModifiers::NONE),
 ];
 
-/// Shift alternates of footer buttons; shown while Shift is held. Panels have all, Dir Size
-/// only the first ([`NCDU_SHIFT`]).
-pub(super) const SHIFT_FOOTER: [(&str, KeyCode, KeyModifiers); 6] = [
-    ("S-F4 Ext edit", KeyCode::F(4), KeyModifiers::SHIFT),
+// Modifier bars list only explicit modifier-guarded bindings of that mode (plain F(n) handlers
+// that ignore modifiers are not bindings). Labels' first token is what `fmt::key_help` looks up.
+
+const PANEL_SHIFT_BAR: [(&str, KeyCode, KeyModifiers); 7] = [
     ("S-F2 Compare", KeyCode::F(2), KeyModifiers::SHIFT),
     ("S-F3 New file", KeyCode::F(3), KeyModifiers::SHIFT),
+    ("S-F4 Ext edit", KeyCode::F(4), KeyModifiers::SHIFT),
     ("S-F5 Copy here", KeyCode::F(5), KeyModifiers::SHIFT),
     ("S-F6 Rename", KeyCode::F(6), KeyModifiers::SHIFT),
     ("S-F8 Del perm", KeyCode::F(8), KeyModifiers::SHIFT),
+    ("S-F10 Menu", KeyCode::F(10), KeyModifiers::SHIFT),
 ];
 
-/// Shift alternates in Dir Size: the external editor only.
-pub(super) const NCDU_SHIFT: usize = 1;
+const PANEL_ALT_BAR: [(&str, KeyCode, KeyModifiers); 10] = [
+    ("A-F1 Drives left", KeyCode::F(1), KeyModifiers::ALT),
+    ("A-F2 Drives right", KeyCode::F(2), KeyModifiers::ALT),
+    ("A-F5 Pack", KeyCode::F(5), KeyModifiers::ALT),
+    ("A-F6 Unpack", KeyCode::F(6), KeyModifiers::ALT),
+    ("A-F7 Find", KeyCode::F(7), KeyModifiers::ALT),
+    ("A-F8 Cmd hist", KeyCode::F(8), KeyModifiers::ALT),
+    ("Alt+Enter Props", KeyCode::Enter, KeyModifiers::ALT),
+    ("Alt+D Edit path", KeyCode::Char('d'), KeyModifiers::ALT),
+    ("Alt+Down Dir hist", KeyCode::Down, KeyModifiers::ALT),
+    (
+        "Alt+= Other panel here",
+        KeyCode::Char('='),
+        KeyModifiers::ALT,
+    ),
+];
+
+const PANEL_CTRL_BAR: [(&str, KeyCode, KeyModifiers); 14] = [
+    ("C-F3 Sort name", KeyCode::F(3), KeyModifiers::CONTROL),
+    ("C-F4 Sort ext", KeyCode::F(4), KeyModifiers::CONTROL),
+    ("C-F5 Sort date", KeyCode::F(5), KeyModifiers::CONTROL),
+    ("C-F6 Sort size", KeyCode::F(6), KeyModifiers::CONTROL),
+    ("C-F10 Clr filter", KeyCode::F(10), KeyModifiers::CONTROL),
+    ("C-F12 Filter", KeyCode::F(12), KeyModifiers::CONTROL),
+    (
+        "Ctrl+D Bookmarks",
+        KeyCode::Char('d'),
+        KeyModifiers::CONTROL,
+    ),
+    ("Ctrl+F Find", KeyCode::Char('f'), KeyModifiers::CONTROL),
+    ("Ctrl+R Refresh", KeyCode::Char('r'), KeyModifiers::CONTROL),
+    ("Ctrl+O Terminal", KeyCode::Char('o'), KeyModifiers::CONTROL),
+    ("Ctrl+T New tab", KeyCode::Char('t'), KeyModifiers::CONTROL),
+    (
+        "Ctrl+W Close tab",
+        KeyCode::Char('w'),
+        KeyModifiers::CONTROL,
+    ),
+    ("Ctrl+N Connect", KeyCode::Char('n'), KeyModifiers::CONTROL),
+    (
+        "Ctrl+P Processes",
+        KeyCode::Char('p'),
+        KeyModifiers::CONTROL,
+    ),
+];
+
+const PANEL_ALT_SHIFT_BAR: [(&str, KeyCode, KeyModifiers); 1] = [(
+    "AS-F6 Unpack here",
+    KeyCode::F(6),
+    KeyModifiers::ALT.union(KeyModifiers::SHIFT),
+)];
+
+const PANEL_CTRL_SHIFT_BAR: [(&str, KeyCode, KeyModifiers); 1] = [(
+    "CS-F5 Symlink",
+    KeyCode::F(5),
+    KeyModifiers::CONTROL.union(KeyModifiers::SHIFT),
+)];
+
+const FOUND_CTRL_BAR: [(&str, KeyCode, KeyModifiers); 4] = [
+    ("C-F3 Sort path", KeyCode::F(3), KeyModifiers::CONTROL),
+    ("C-F4 Sort name", KeyCode::F(4), KeyModifiers::CONTROL),
+    ("C-F5 Sort date", KeyCode::F(5), KeyModifiers::CONTROL),
+    ("C-F6 Sort size", KeyCode::F(6), KeyModifiers::CONTROL),
+];
+
+const VIEW_SHIFT_BAR: [(&str, KeyCode, KeyModifiers); 1] =
+    [("S-F7 Next match", KeyCode::F(7), KeyModifiers::SHIFT)];
+
+const VIEW_ALT_BAR: [(&str, KeyCode, KeyModifiers); 3] = [
+    ("Alt+Left Prev file", KeyCode::Left, KeyModifiers::ALT),
+    ("Alt+Right Next file", KeyCode::Right, KeyModifiers::ALT),
+    ("Alt+C Case", KeyCode::Char('c'), KeyModifiers::ALT),
+];
+
+const EDIT_SHIFT_BAR: [(&str, KeyCode, KeyModifiers); 2] = [
+    ("S-F3 Prev match", KeyCode::F(3), KeyModifiers::SHIFT),
+    ("S-F7 Next match", KeyCode::F(7), KeyModifiers::SHIFT),
+];
+
+const EDIT_CTRL_BAR: [(&str, KeyCode, KeyModifiers); 5] = [
+    ("Ctrl+S Save", KeyCode::Char('s'), KeyModifiers::CONTROL),
+    ("Ctrl+F Find", KeyCode::Char('f'), KeyModifiers::CONTROL),
+    ("Ctrl+G Goto", KeyCode::Char('g'), KeyModifiers::CONTROL),
+    ("Ctrl+R Replace", KeyCode::Char('r'), KeyModifiers::CONTROL),
+    (
+        "Ctrl+Enter Open line",
+        KeyCode::Enter,
+        KeyModifiers::CONTROL,
+    ),
+];
+
+const EDIT_ALT_BAR: [(&str, KeyCode, KeyModifiers); 4] = [
+    ("Alt+C Case", KeyCode::Char('c'), KeyModifiers::ALT),
+    ("Alt+R Replace", KeyCode::Char('r'), KeyModifiers::ALT),
+    ("Alt+W Wrap", KeyCode::Char('w'), KeyModifiers::ALT),
+    ("Alt+L Lines", KeyCode::Char('l'), KeyModifiers::ALT),
+];
+
+const NCDU_SHIFT_BAR: [(&str, KeyCode, KeyModifiers); 1] =
+    [("S-F4 Ext edit", KeyCode::F(4), KeyModifiers::SHIFT)];
+
+fn panel_bar(bar: ModBar) -> &'static Footer {
+    match bar {
+        ModBar::Shift => &PANEL_SHIFT_BAR,
+        ModBar::Alt => &PANEL_ALT_BAR,
+        ModBar::Ctrl => &PANEL_CTRL_BAR,
+        ModBar::AltShift => &PANEL_ALT_SHIFT_BAR,
+        ModBar::CtrlShift => &PANEL_CTRL_SHIFT_BAR,
+        _ => &[],
+    }
+}
+
+fn found_bar(bar: ModBar) -> &'static Footer {
+    match bar {
+        ModBar::Ctrl => &FOUND_CTRL_BAR,
+        _ => &[],
+    }
+}
+
+fn view_bar(bar: ModBar) -> &'static Footer {
+    match bar {
+        ModBar::Shift => &VIEW_SHIFT_BAR,
+        ModBar::Alt => &VIEW_ALT_BAR,
+        _ => &[],
+    }
+}
+
+fn edit_bar(bar: ModBar) -> &'static Footer {
+    match bar {
+        ModBar::Shift => &EDIT_SHIFT_BAR,
+        ModBar::Alt => &EDIT_ALT_BAR,
+        ModBar::Ctrl => &EDIT_CTRL_BAR,
+        _ => &[],
+    }
+}
+
+fn ncdu_bar(bar: ModBar) -> &'static Footer {
+    match bar {
+        ModBar::Shift => &NCDU_SHIFT_BAR,
+        _ => &[],
+    }
+}
 
 pub(super) const C: KeyModifiers = KeyModifiers::CONTROL;
 
@@ -390,12 +544,23 @@ impl App {
             Mode::Ncdu(st) => {
                 !matches!(code, KeyCode::F(3 | 4)) || st.selected().is_some_and(|n| !n.is_dir)
             }
-            Mode::Normal => self.panel_footer_enabled(code, mods.contains(KeyModifiers::SHIFT)),
+            Mode::Normal => self.panel_footer_enabled(code, mods),
             _ => true,
         }
     }
 
-    fn panel_footer_enabled(&self, code: KeyCode, shift: bool) -> bool {
+    fn panel_footer_enabled(&self, code: KeyCode, mods: KeyModifiers) -> bool {
+        if mods == KeyModifiers::NONE || mods == KeyModifiers::SHIFT {
+            return self.base_panel_footer_enabled(code, mods == KeyModifiers::SHIFT);
+        }
+        if mods == KeyModifiers::ALT && matches!(code, KeyCode::F(5 | 6)) {
+            let panel = &self.panels[self.active];
+            return panel.remote().is_none() && panel.archive().is_none();
+        }
+        true
+    }
+
+    fn base_panel_footer_enabled(&self, code: KeyCode, shift: bool) -> bool {
         let panel = &self.panels[self.active];
         let arch = panel.archive().is_some();
         let other_arch = self.panels[1 - self.active].archive().is_some();
@@ -445,20 +610,23 @@ impl App {
         }
     }
 
-    /// Footer button `item` as shown while Shift is held: its Shift action, if the screen has one.
-    pub fn footer_shifted(
-        &self,
-        item: (&'static str, KeyCode, KeyModifiers),
-    ) -> (&'static str, KeyCode, KeyModifiers) {
-        let keys = self.footer_keys();
-        let alts: &Footer = if keys == &FOOTER[..] {
-            &SHIFT_FOOTER
-        } else if keys == &NCDU_FOOTER[..] {
-            &SHIFT_FOOTER[..NCDU_SHIFT]
-        } else {
-            &[]
-        };
-        alts.iter().find(|a| a.1 == item.1).copied().unwrap_or(item)
+    /// Bottom bar for `bar`: `Normal` is the F-key bar, other bars only the screen's bound
+    /// modifier shortcuts (empty reserved row when none, or when an input/search overlay owns keys).
+    pub fn footer_bar(&self, bar: ModBar) -> &'static Footer {
+        if bar == ModBar::Normal {
+            return self.footer_keys();
+        }
+        if bar == ModBar::Other || self.input.is_some() || self.search_form.is_some() {
+            return &[];
+        }
+        match &self.mode {
+            Mode::Normal => panel_bar(bar),
+            Mode::Found(_) => found_bar(bar),
+            Mode::View { .. } => view_bar(bar),
+            Mode::Edit { .. } => edit_bar(bar),
+            Mode::Ncdu(_) => ncdu_bar(bar),
+            _ => &[],
+        }
     }
 
     pub(super) fn menu_key(&mut self, code: KeyCode, group: usize, sel: usize) {

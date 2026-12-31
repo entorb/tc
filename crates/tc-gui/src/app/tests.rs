@@ -1,6 +1,6 @@
 use super::menu::{
-    DB_FOOTER, EDIT_FOOTER, FIND_FORM_FOOTER, FORM_FOOTER, FOUND_FOOTER, Footer, NCDU_SHIFT,
-    RENAME_FOOTER, SETTINGS_FOOTER, SHIFT_FOOTER, SYNC_FOOTER, VIEW_FOOTER,
+    DB_FOOTER, EDIT_FOOTER, FIND_FORM_FOOTER, FORM_FOOTER, FOUND_FOOTER, Footer, RENAME_FOOTER,
+    SETTINGS_FOOTER, SYNC_FOOTER, VIEW_FOOTER,
 };
 use super::*;
 use crate::KeyModifiers;
@@ -149,14 +149,7 @@ fn footer_keys_are_documented_in_their_help() {
         assert_eq!(footer.first().map(|f| f.1), Some(KeyCode::F(1)));
         assert_eq!(footer.last().map(|f| f.1), Some(KeyCode::F(10)));
         assert!(footer.iter().all(|f| !matches!(f.1, KeyCode::F(13..))));
-        let shift: &[_] = if footer == &FOOTER[..] {
-            &SHIFT_FOOTER
-        } else if footer == &NCDU_FOOTER[..] {
-            &SHIFT_FOOTER[..NCDU_SHIFT]
-        } else {
-            &[]
-        };
-        for &(label, ..) in footer.iter().chain(shift) {
+        for &(label, ..) in footer {
             // F1 opens the help itself
             if label.starts_with("F1 ") {
                 continue;
@@ -169,6 +162,154 @@ fn footer_keys_are_documented_in_their_help() {
             }
         }
     }
+}
+
+const MOD_BARS: [ModBar; 5] = [
+    ModBar::Shift,
+    ModBar::Alt,
+    ModBar::Ctrl,
+    ModBar::AltShift,
+    ModBar::CtrlShift,
+];
+
+/// Apps on screens with non-empty modifier bars: panels, viewer, editor, found results, Dir Size.
+fn modifier_bar_apps(dir: &Path) -> Vec<App> {
+    let file = dir.join("note.rs");
+    std::fs::write(&file, "fn main() {}\n").unwrap();
+    let open = || Panel::open(dir).unwrap();
+    let on_file = |app: &mut App| {
+        settle(app);
+        let row = app.panels[0]
+            .entries()
+            .iter()
+            .position(|e| e.name == "note.rs")
+            .unwrap();
+        app.panels[0].set_cursor(row);
+    };
+
+    let mut normal = App::new(open(), open());
+    on_file(&mut normal);
+
+    let mut view = App::new(open(), open());
+    on_file(&mut view);
+    key(&mut view, KeyCode::F(3));
+    wait(&mut view);
+    assert!(matches!(view.mode, Mode::View { .. }));
+
+    let mut edit = App::new(open(), open());
+    on_file(&mut edit);
+    key(&mut edit, KeyCode::F(4));
+    wait(&mut edit);
+    assert!(matches!(edit.mode, Mode::Edit { .. }));
+
+    let mut found = App::new(open(), open());
+    with(&mut found, KeyCode::Char('f'), KeyModifiers::CONTROL);
+    key(&mut found, KeyCode::Enter);
+    assert!(matches!(found.mode, Mode::Found(_)));
+    while matches!(&found.mode, Mode::Found(f) if f.running) {
+        found.tick();
+        std::thread::sleep(std::time::Duration::from_millis(1));
+    }
+
+    let mut ncdu = App::new(open(), open());
+    with(&mut ncdu, KeyCode::Char(' '), KeyModifiers::CONTROL);
+    assert!(matches!(ncdu.mode, Mode::Ncdu(_)));
+    while matches!(&ncdu.mode, Mode::Ncdu(s) if s.scanning()) {
+        ncdu.tick();
+    }
+
+    vec![normal, view, edit, found, ncdu]
+}
+
+#[test]
+fn modifier_footer_bars_are_documented_in_their_help() {
+    let dir = tempfile::tempdir().unwrap();
+    let apps = modifier_bar_apps(dir.path());
+    // panel Shift + Alt + Ctrl + AltShift + CtrlShift (33), View (4), Edit (11), Found (4), Ncdu (1)
+    let mut total = 0;
+    for app in &apps {
+        assert!(app.input.is_none() && app.search_form.is_none());
+        assert_eq!(app.footer_bar(ModBar::Normal), app.footer_keys());
+        assert!(app.footer_bar(ModBar::Other).is_empty());
+        for bar in MOD_BARS {
+            for &(label, ..) in app.footer_bar(bar) {
+                total += 1;
+                assert!(
+                    !fmt::key_help(app.help_text().1, label).is_empty(),
+                    "{label} ({bar:?}) missing in {}",
+                    app.help_text().0
+                );
+            }
+        }
+    }
+    assert_eq!(total, 33 + 4 + 11 + 4 + 1);
+
+    let normal = &apps[0];
+    assert_eq!(normal.footer_bar(ModBar::Shift).len(), 7);
+    assert_eq!(normal.footer_bar(ModBar::Alt).len(), 10);
+    assert_eq!(normal.footer_bar(ModBar::Ctrl).len(), 14);
+    assert!(
+        normal
+            .footer_bar(ModBar::Shift)
+            .iter()
+            .all(|i| !matches!(i.1, KeyCode::F(1 | 7)))
+    );
+}
+
+#[test]
+fn modifier_footer_bars_hide_for_overlays_and_other_modes() {
+    let dir = tempfile::tempdir().unwrap();
+    let open = || Panel::open(dir.path()).unwrap();
+    let mut app = App::new(open(), open());
+    let mut all = MOD_BARS.to_vec();
+    all.push(ModBar::Other);
+
+    app.ask(Ask::Goto);
+    assert!(app.input.is_some());
+    for b in &all {
+        assert!(app.footer_bar(*b).is_empty(), "input overlay: {b:?}");
+    }
+    app.input = None;
+
+    app.open_search(false, false);
+    assert!(app.search_form.is_some());
+    for b in &all {
+        assert!(app.footer_bar(*b).is_empty(), "search overlay: {b:?}");
+    }
+    app.search_form = None;
+
+    // Dialogs / tools without curated bindings default to an empty row.
+    app.mode = Mode::Message("info".into());
+    for b in &all {
+        assert!(app.footer_bar(*b).is_empty(), "dialog mode: {b:?}");
+    }
+}
+
+#[test]
+fn modifier_footer_enabled_uses_modifier_class() {
+    use std::io::Write;
+    let (left, right) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+    let zf = std::fs::File::create(left.path().join("a.zip")).unwrap();
+    let mut z = tc_core_zip(zf);
+    z.0.start_file("f.txt", z.1).unwrap();
+    z.0.write_all(b"hi").unwrap();
+    z.0.finish().unwrap();
+    let mut app = App::new(
+        Panel::open(left.path()).unwrap(),
+        Panel::open(right.path()).unwrap(),
+    );
+    settle(&mut app);
+    // Ctrl+F5 sorts (works in and out of archives), never a Copy/Move rule
+    assert!(app.footer_enabled(KeyCode::F(5), KeyModifiers::CONTROL));
+    assert!(app.footer_enabled(KeyCode::F(5), KeyModifiers::ALT));
+    key(&mut app, KeyCode::Down); // a.zip
+    key(&mut app, KeyCode::Enter);
+    wait(&mut app);
+    assert!(app.panels[0].archive().is_some());
+    assert!(app.footer_enabled(KeyCode::F(5), KeyModifiers::CONTROL));
+    assert!(app.footer_enabled(KeyCode::F(5), KeyModifiers::NONE)); // plain F5 -> right panel still local
+    assert!(!app.footer_enabled(KeyCode::F(5), KeyModifiers::ALT)); // Alt+F5 pack refuses archive panel
+    assert!(!app.footer_enabled(KeyCode::F(6), KeyModifiers::ALT));
 }
 
 #[test]

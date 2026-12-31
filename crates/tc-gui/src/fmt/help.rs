@@ -67,8 +67,8 @@ Ctrl+Left       right panel: cursor directory / archive into the left
                 panel (inside an archive: its parent directory)
 Ctrl+Right      left panel: cursor directory / archive into the right
                 panel (inside an archive: its parent directory)
-Ctrl+F3         sort by name (Ctrl+F4 ext, F5 date, F6 size;
-                again: reverse)
+Ctrl+F3 Ctrl+F4  sort by name / extension (again: reverse)
+Ctrl+F5 Ctrl+F6  sort by date / size (again: reverse)
 Esc             clear filter, leave found list
 Ctrl+F10        clear filter (show all files)
 Ctrl+G          found list: go to the file's directory
@@ -95,7 +95,10 @@ R-click tab     close the tab (not the last one)
 Click cmd line  type a command, like :
 ✖ / Click out   close a popup (Esc); a running copy,
                 scan or connect only by ✖
-Shift held      F-bar shows the Shift actions
+Shift held      F-bar shows only bound Shift buttons for this screen
+Alt or Ctrl     Alt (Option) or Ctrl (Cmd on Mac) button bar instead;
+                Alt+Shift and Ctrl+Shift bars too (empty when no buttons
+                are bound); modifier-bar buttons work by mouse click
 Shift+F10       the right-click menu by keyboard
 
 == Colors ==
@@ -684,7 +687,8 @@ Alt+C           case sensitive / smart case
 
 == View ==
 h / Alt+H       hex view (offset | bytes | ASCII)
-Alt+Left/Right  previous / next file of the panel (skips dirs and media)
+Alt+Left        previous file of the panel (skips dirs and media)
+Alt+Right       next file of the panel (skips dirs and media)
 w / Alt+W       wrap long lines
 l / Alt+L       line numbers
 Click sep       CSV/TSV (status line): next separator of
@@ -899,13 +903,27 @@ pub fn help_filter<'a>(text: &'a str, f: &str) -> Vec<&'a str> {
     out
 }
 
+/// Key a footer label's first token names: `AS-`/`CS-`/`S-`/`A-`/`C-` prefixes (longest first),
+/// full key names (`Alt+Enter`, `Ctrl+S`) unchanged.
+fn label_key(label: &str) -> String {
+    let first = label.split(' ').next().unwrap_or_default();
+    for (short, long) in [
+        ("AS-", "Alt+Shift+"),
+        ("CS-", "Ctrl+Shift+"),
+        ("S-", "Shift+"),
+        ("A-", "Alt+"),
+        ("C-", "Ctrl+"),
+    ] {
+        if let Some(rest) = first.strip_prefix(short) {
+            return format!("{long}{rest}");
+        }
+    }
+    first.to_owned()
+}
+
 /// Help lines (with their continuation lines) of the key a footer label names, e.g. "S-F4 Ext" -> Shift+F4.
 pub fn key_help(help: &str, label: &str) -> String {
-    let key = label
-        .split(' ')
-        .next()
-        .unwrap_or_default()
-        .replace("S-", "Shift+");
+    let key = label_key(label);
     let mut out = Vec::new();
     let mut taking = false;
     for l in help.lines() {
@@ -926,7 +944,7 @@ pub fn key_help(help: &str, label: &str) -> String {
 
 #[cfg(test)]
 mod tests {
-    use super::{HelpLine, help_filter, help_line};
+    use super::{HELP_EDIT, HELP_MAIN, HELP_VIEW, HelpLine, help_filter, help_line, key_help};
 
     #[test]
     fn help_lines_split_and_filter_by_entry() {
@@ -947,5 +965,64 @@ mod tests {
         );
         assert_eq!(help_filter(text, "b"), ["== B ==", "z               four"]);
         assert!(help_filter(text, "nothing").is_empty());
+    }
+
+    #[test]
+    fn key_help_maps_prefixes_longest_first_and_keeps_full_keys() {
+        let help = "\
+Shift+F6        plain shift decoy
+Alt+Shift+F6    unpack each
+Ctrl+Shift+F5   symlink
+Shift+F4        external edit
+Alt+F5          pack
+Ctrl+F5         sort by date
+Alt+Enter       properties
+Ctrl+S          save
+";
+        assert_eq!(
+            key_help(help, "AS-F6 Unpack here"),
+            "Alt+Shift+F6    unpack each"
+        );
+        assert_eq!(key_help(help, "CS-F5 Symlink"), "Ctrl+Shift+F5   symlink");
+        assert_eq!(
+            key_help(help, "S-F4 Ext edit"),
+            "Shift+F4        external edit"
+        );
+        assert_eq!(key_help(help, "A-F5 Pack"), "Alt+F5          pack");
+        assert_eq!(
+            key_help(help, "C-F5 Sort date"),
+            "Ctrl+F5         sort by date"
+        );
+        assert_eq!(
+            key_help(help, "Alt+Enter Props"),
+            "Alt+Enter       properties"
+        );
+        assert_eq!(key_help(help, "Ctrl+S Save"), "Ctrl+S          save");
+    }
+
+    #[test]
+    fn help_tokens_within_first_column() {
+        for label in [
+            "C-F3 Sort name",
+            "C-F4 Sort ext",
+            "C-F5 Sort date",
+            "C-F6 Sort size",
+        ] {
+            assert!(!key_help(HELP_MAIN, label).is_empty(), "{label}");
+        }
+        assert_eq!(
+            key_help(HELP_VIEW, "Alt+Left Prev file"),
+            "Alt+Left        previous file of the panel (skips dirs and media)"
+        );
+        assert_eq!(
+            key_help(HELP_VIEW, "Alt+Right Next file"),
+            "Alt+Right       next file of the panel (skips dirs and media)"
+        );
+        for label in ["Ctrl+F", "Ctrl+S", "Ctrl+G", "Ctrl+R", "Ctrl+Enter"] {
+            assert!(
+                !key_help(HELP_EDIT, &format!("{label} Action")).is_empty(),
+                "{label}"
+            );
+        }
     }
 }

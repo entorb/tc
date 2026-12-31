@@ -51,8 +51,8 @@ pub use conn_form::{ConnForm, ConnPick};
 pub use connect::Connecting;
 pub use editor::{Ask, Input, SearchForm, Step};
 pub use menu::{
-    ENTRY_MENU, FOOTER, MENUS, MenuItem, NCDU_FOOTER, TOOLBAR, TOP_FOOTER, ToolItem, help_action,
-    zoom_step,
+    ENTRY_MENU, FOOTER, Footer, MENUS, MenuItem, ModBar, NCDU_FOOTER, TOOLBAR, TOP_FOOTER,
+    ToolItem, help_action, zoom_step,
 };
 pub use panel_filter::FilterForm;
 pub use props::PropsForm;
