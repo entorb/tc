@@ -13,13 +13,19 @@ File operations touch user data. Never delete, overwrite or truncate without an 
 
 ## Architecture
 
-Layers flow inward: front ends and backends depend on core, never the reverse.
+Layers flow inward: front ends and backends depend on core, never the reverse. Satellite crates (`tc-edit`, `tc-top`, `tc-rename`, `tc-ncdu`, `tc-find`) depend on `tc-core` and build after it in parallel with `tc-remote`/`tc-db`; `tc-core` never depends on them. When extracting a module, grep method calls on core types too (`side.rename()`), not only `crate::` paths, to find `pub(crate)` helpers.
 
-- `crates/tc-core`: panels, file ops, VFS traits, viewer/editor, find, sync, archives. No UI deps.
+- `crates/tc-core`: panels, file ops, VFS traits, sync. No UI deps.
+- `crates/tc-archive`: archive browsing, extraction, packing and age encryption (re-exported as `tc_core::archive`). No UI deps.
+- `crates/tc-edit`: syntax highlighting, viewer and editor. No UI deps.
+- `crates/tc-top`: process monitor, local via `sysinfo` and remote via `tc-core` VFS. No UI deps.
+- `crates/tc-rename`: multi-rename rules, planning and apply/undo via `tc-core` VFS. No UI deps.
+- `crates/tc-ncdu`: Dir Size scan (local and remote) and treemap layout via `tc-core` VFS. No UI deps.
+- `crates/tc-find`: recursive file search (local parallel walk and remote `find`/`grep`) via `tc-core` VFS. No UI deps.
 - `crates/tc-remote`: SFTP / FTP / FTPS backends implementing `tc-core` VFS.
 - `crates/tc-gui`: the egui app, binary `tc`. Library part: UI state (`app.rs` `Mode` state machine, `app/<feature>.rs`, `fmt.rs` help and rendering helpers), no drawing. Binary part: drawing, mouse and toolbar (`draw.rs` + `draw/<screen>.rs`, `keys.rs`).
 
-Before editing a crate, read its `AGENTS.md` (`crates/tc-core/AGENTS.md`, `crates/tc-gui/AGENTS.md`, `crates/tc-remote/AGENTS.md`): UI pitfalls, UI checks and the UI feature checklist live in the tc-gui one, remote pitfalls and `live_*` tests in the tc-remote one.
+Before editing a crate, read its `AGENTS.md` (`crates/tc-core/AGENTS.md`, `crates/tc-archive/AGENTS.md`, `crates/tc-gui/AGENTS.md`, `crates/tc-remote/AGENTS.md`): UI pitfalls, UI checks and the UI feature checklist live in the tc-gui one, remote pitfalls and `live_*` tests in the tc-remote one.
 
 ## Known Pitfalls
 
@@ -92,7 +98,7 @@ Files and directories can be huge (multi-GB logs, 100k-entry dirs, slow mounts).
 - Parallel agents in git worktrees: give each its own `CARGO_TARGET_DIR` (the shared `/tmp/tc` mixes their `tc-core` builds: bogus "wrong argument count" errors); each costs ~2-4 GB disk, delete it afterwards.
 - `cargo test -p <crate> <filter>` focused; full suite before finishing.
 - `cargo fmt`, `cargo shear --fix`.
-- `scripts/run_checks.sh` runs every `scripts/chk_*.sh`: pre-commit (`prek`, may auto-fix: re-run), fmt, clippy `-D warnings`, tests, shear, `cargo deny`, cspell (add real words to `cspell-words.txt`).
+- `scripts/run_checks.sh` runs every `scripts/chk_*.sh`: pre-commit (`prek`, may auto-fix: re-run), fmt, clippy `-D warnings`, tests, shear, `cargo deny`
 - Long compiler output: `| grep -E '^(error|warning)' | head`; fix the first error first.
 - Commits: code only; the user commits `*.md` (README, AGENTS) separately, so a feature commit leaves its doc edits uncommitted on purpose.
 - Advisory fix younger than the 7-day cooldown (`.cargo/config.toml`): `CARGO_RESOLVER_INCOMPATIBLE_PUBLISH_AGE=allow cargo update -p <crate> --precise <fixed>`; cargo has no per-crate exemption, the lockfile keeps the pin.

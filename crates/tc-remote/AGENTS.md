@@ -9,6 +9,7 @@ Each of these shipped as a bug once.
 - FTP has no exclusive create: refuse writes when the target listing fails instead of risking an overwrite.
 - Temp names `.tc-tmp-*`; remote overwrite never removes a temp file tc did not create.
 - Child processes (`ssh`, `docker`, `kubectl`): wait or reap them; no zombies.
+- Container discovery CLIs run through `output_timeout` (5s, then kill/reap); bare `.output()` can hang on an unreachable daemon.
 
 ## Tests
 

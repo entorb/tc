@@ -32,19 +32,16 @@ Adding features of
 ![Panels](screenshots/panel.png)
 
 - Norton Commander look, two panels with tabs
-- Total Commander keys (`F1` lists them all)
+- Bottom button bar: holding `Shift`, `Alt` (`Option`), or `Ctrl` (`Cmd` on Mac), or `Alt+Shift` / `Ctrl+Shift`, shows only the bound buttons for that screen (empty bar if none; clickable; overflows scroll with wheel)
 - SSH, SFTP, FTP, Docker / Podman / Kubernetes containers via `CTRL+N`
-- `LEFT` / `RIGHT` go to the parent or into the directory under the cursor
 - Sort by name, extension, date, size
 - Filter by `/` or `CTRL+S`
 - Quick search by typing
-- Select by `SHIFT`, mouse, glob mask, or all `CTRL+A`
 - Drag and drop: panel to panel (copy, `SHIFT` move), from the file manager into a panel; out of tc on Windows and macOS
 - History `ALT+DOWN`, bookmarks `CTRL+D`, popular directories `CTRL+Z`
 - Branch view `CTRL+B`: all files below the directory as one flat list (local only)
 - Sync browsing `CTRL+K`: enter same sub dir in different panels
 - Compare panels `CTRL+Y`
-- Multiple panel tabs
 - Git-ignored entries shown dim (local only)
 - Copy `F5`, move `F6`, delete `F8` run in a worker with progress and ETA, supports SSH
 - Symlinks `CTRL+SHIFT+F5`, hard links in the `F9` menu
@@ -57,24 +54,23 @@ Adding features of
 - measured by bytes or file count
 - local or via SSH
 - table and cluster map
-- delete: file or its directory
-- scan filter: include / exclude name masks, skip gitignored (local only)
 
 ### Processes Manager (`top`) `CTRL+P`
 
 ![Processes](screenshots/top.png)
 
-- CPU, memory, load
-- charts since opening: CPU, memory, network, disk; per core on click or `F2`; memory per process name as bars on click or `F3` (older points averaged; servers: Linux only)
-- sort, filter, kill, copy command line (`CTRL+C`)
+- CPU, memory, network, disk
 - local or remote (SSH/SFTP)
+- charts: CPU per core on click or `F2`; memory per process name as bars on click or `F3`
+- sort, filter, kill, copy command line (`CTRL+C`)
 
 ### Multi-file rename `CTRL+M`
 
 ![Multi-rename](screenshots/rename.png)
 
-- masks, regex, counter, clean-up options
-- `CTRL+Z` for undo
+- simplified regex masks
+- counter
+- clean-up options
 
 ### Find files `CTRL+F`
 
@@ -98,16 +94,22 @@ Adding features of
 
 ### Archives
 
-- `.zip`, `.tar`, `.tar.gz`, `.tar.bz2`, `.tar.xz`, `.gz`, `.bz2`, `.xz` open as directories in panel
-- read-only in the panel; pack `ALT+F5` into any of these types (single-file types take one file), unpack `ALT+F6`, into a directory named after the archive `ALT+SHIFT+F6` (refuses when a top-level name exists in the target; links not extracted)
+- `.zip` (`.jar`, `.apk`), `.tar` (`.tgz`, `.tar.gz`/`.bz2`/`.xz`/`.zst`), `.gz`, `.bz2`, `.xz`, `.zst`, `.lz4`, `.br`, `.7z`, `.rar`, `.cab`, `.deb`, `.rpm` open as read-only panels (green); inside F3/F4 view, F5 copy out
+- Unpack `ALT+F6` (chosen folder) or `ALT+SHIFT+F6` (`<name>/` beside archive); refuses existing top-level names, links not extracted, local panels only
+- Office `.docx` `.xlsx` `.pptx` `.odt` `.ods` `.odp` shown green: Right or Ctrl+arrows browses contents, Enter/double-click still open the office app (password-encrypted Office files unsupported)
+- Encrypted `.zip` (ZipCrypto or AES-256), `.7z`, `.rar` ask for a masked password on open/unpack (verified first, memory only, never saved); `.age` asks for an unencrypted X25519 or post-quantum identity key file
+- Pack `ALT+F5`: `zip`, `7z`, `xz`, `tar.xz`, `tar`, `tar.gz`, `tar.bz2`, `gz`, `bz2` (`gz`/`bz2`/`xz` one regular file only), level choice, last type remembered; never overwrites, local panels only
+- Pack encryption: `Encrypt with password` (AES-256 `.zip` or `.7z`) or `Encrypt with age` (`.tar.gz.age`, `.tar.xz.age`, single `.age` with public key file); mutually exclusive, start unchecked
+- Limits: only listed pack types writable; split `.rar` / multi `.cab` refused; AES `.zip` needs 7-Zip/WinRAR (not every built-in OS unzip tool); `.rpm` signatures unchecked; 10 recent age key paths (not keys) remembered
 
 ### Remote (SSH, SFTP, FTP, FTPS, Docker containers) `CTRL+N`
 
 - Saved connections, added in a form with a type dropdown; passwords are asked on connect, never stored
-- Docker, Podman, Kubernetes: pick a running container; runs `docker|podman|kubectl exec`, needs `sh`, `find`, `stat` in the container (no distroless), current kubectl context only
+- Docker / Podman: `CTRL+N` adds the running containers; Kubernetes: pick a running pod; containers run `docker|podman|kubectl exec`, need `sh`, `find`, `stat` (no distroless), current kubectl context only
 - SFTP checks `~/.ssh/known_hosts`
 - FTP anonymous by default
 - FTPS explicit TLS
+- New file `Shift+F3` creates an empty file remotely (never truncates) and edits it in the internal editor via a local temp copy, uploaded on save
 - Limits: no SMB, no reconnect, symlinks not created remotely, permissions and times not copied
 
 ### Viewer `F3` and Editor `F4`
