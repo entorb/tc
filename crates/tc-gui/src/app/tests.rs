@@ -1,6 +1,6 @@
 use super::menu::{
-    DB_FOOTER, EDIT_FOOTER, FIND_FORM_FOOTER, FORM_FOOTER, FOUND_FOOTER, Footer, RENAME_FOOTER,
-    SETTINGS_FOOTER, SYNC_FOOTER, VIEW_FOOTER,
+    DB_FOOTER, EDIT_FOOTER, FIND_FORM_FOOTER, FORM_FOOTER, FOUND_FOOTER, Footer, PACK_FOOTER,
+    RENAME_FOOTER, SETTINGS_FOOTER, SYNC_FOOTER, VIEW_FOOTER,
 };
 use super::*;
 use crate::KeyModifiers;
@@ -130,7 +130,7 @@ fn f10_quits_letters_start_quick_search() {
 
 #[test]
 fn footer_keys_are_documented_in_their_help() {
-    let screens: [(&Footer, &[&str]); 12] = [
+    let screens: [(&Footer, &[&str]); 13] = [
         (&DB_FOOTER, &[fmt::HELP_DB]),
         (&RENAME_FOOTER, &[fmt::HELP_RENAME]),
         (&FOOTER, &[fmt::HELP_MAIN]),
@@ -140,6 +140,7 @@ fn footer_keys_are_documented_in_their_help() {
         (&SYNC_FOOTER, &[fmt::HELP_SYNC]),
         (&FIND_FORM_FOOTER, &[fmt::HELP_FIND_FORM]),
         (&FORM_FOOTER, &[fmt::HELP_RENAME, fmt::HELP_PROPS]),
+        (&PACK_FOOTER, &[fmt::HELP_PACK]),
         (&SETTINGS_FOOTER, &[fmt::HELP_SETTINGS]),
         (&NCDU_FOOTER, &[fmt::HELP_NCDU]),
         (&TOP_FOOTER, &[fmt::HELP_TOP]),

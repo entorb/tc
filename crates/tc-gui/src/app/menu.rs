@@ -93,6 +93,12 @@ pub(super) const FORM_FOOTER: [(&str, KeyCode, KeyModifiers); 3] = [
     CLOSE,
 ];
 
+pub(super) const PACK_FOOTER: [(&str, KeyCode, KeyModifiers); 3] = [
+    HELP,
+    ("Enter Pack", KeyCode::Enter, KeyModifiers::NONE),
+    CLOSE,
+];
+
 /// Multi-rename: F2-F6 show the tabs, F10 runs it (and closes), F9 cancels.
 pub(super) const RENAME_FOOTER: [(&str, KeyCode, KeyModifiers); 8] = [
     HELP,
@@ -534,6 +540,7 @@ impl App {
                         | Mode::MultiRename(_)
                         | Mode::Settings(_)
                         | Mode::Props(_)
+                        | Mode::Pack(_)
                 ))
     }
 
@@ -602,6 +609,7 @@ impl App {
             Mode::FindForm(_) => &FIND_FORM_FOOTER,
             Mode::MultiRename(_) => &RENAME_FOOTER,
             Mode::Props(_) => &FORM_FOOTER,
+            Mode::Pack(_) => &PACK_FOOTER,
             Mode::Settings(_) => &SETTINGS_FOOTER,
             Mode::Ncdu(_) => &NCDU_FOOTER,
             Mode::Cmd(_) if self.ncdu.is_some() => &NCDU_FOOTER,

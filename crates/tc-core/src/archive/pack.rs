@@ -1,6 +1,7 @@
 //! Pack files and directories into a new archive (zip, tar, tar.gz / bz2 / xz, or one `.gz`,
-//! `.bz2`, `.xz` file); the format comes from the target's extension. Written to a `.tc-tmp-*`
-//! file next to the target, renamed into place only when complete; never replaces a file.
+//! `.bz2`, `.xz` file); the format is `PackOptions::format` (the target name should carry its
+//! suffix). Written to a `.tc-tmp-*` file next to the target, renamed into place only when
+//! complete; never replaces a file.
 
 use std::fs::{self, File};
 use std::io::{self, BufWriter, Read, Write};
@@ -37,6 +38,25 @@ impl<R: Read> Read for Feed<'_, R> {
     }
 }
 
+/// What to pack and how to compress it. `level`: zip `0` stores, `1..=9` deflate; gzip `0..=9`;
+/// bzip2 `1..=9`; xz preset `0..=9` (`extreme` adds `-e`); ignored for uncompressed tar.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct PackOptions {
+    pub format: Format,
+    pub level: u32,
+    pub extreme: bool,
+}
+
+impl Default for PackOptions {
+    fn default() -> Self {
+        Self {
+            format: Format::Zip,
+            level: 6,
+            extreme: false,
+        }
+    }
+}
+
 /// Compressing writer for a tar or a single file.
 enum Enc<W: Write> {
     None(W),
@@ -45,20 +65,50 @@ enum Enc<W: Write> {
     Xz(Box<lzma_rust2::XzWriter<W>>),
 }
 
+/// liblzma `-e` settings on top of `level` (dict_size and lc/lp/pb stay at the preset's).
+fn xz_options(level: u32, extreme: bool) -> lzma_rust2::XzOptions {
+    let mut o = lzma_rust2::XzOptions::with_preset(level);
+    if extreme {
+        o.lzma_options.mode = lzma_rust2::EncodeMode::Normal;
+        o.lzma_options.mf = lzma_rust2::MfType::Bt4;
+        if level == 3 || level == 5 {
+            o.lzma_options.nice_len = 192;
+            o.lzma_options.depth_limit = 0;
+        } else {
+            o.lzma_options.nice_len = 273;
+            o.lzma_options.depth_limit = 512;
+        }
+    }
+    o
+}
+
+fn level_valid(format: Format, level: u32) -> bool {
+    let codec = match format {
+        Format::Zip => return level <= 9,
+        Format::Tar(c) | Format::Single(c) => c,
+    };
+    match codec {
+        Codec::None => true,
+        Codec::Gz | Codec::Xz => level <= 9,
+        Codec::Bz2 => bzip2::Compression::try_new(level).is_some(),
+    }
+}
+
 impl<W: Write> Enc<W> {
-    fn new(c: Codec, w: W) -> Result<Self> {
+    fn new(c: Codec, w: W, opts: PackOptions) -> Result<Self> {
         Ok(match c {
             Codec::None => Self::None(w),
             Codec::Gz => Self::Gz(flate2::write::GzEncoder::new(
                 w,
-                flate2::Compression::default(),
+                flate2::Compression::new(opts.level),
             )),
-            Codec::Bz2 => Self::Bz2(bzip2::write::BzEncoder::new(
-                w,
-                bzip2::Compression::default(),
-            )),
+            Codec::Bz2 => {
+                let level = bzip2::Compression::try_new(opts.level)
+                    .ok_or_else(|| err("bzip2 level must be 1..=9"))?;
+                Self::Bz2(bzip2::write::BzEncoder::new(w, level))
+            }
             Codec::Xz => Self::Xz(Box::new(
-                lzma_rust2::XzWriter::new(w, lzma_rust2::XzOptions::with_preset(6)).map_err(err)?,
+                lzma_rust2::XzWriter::new(w, xz_options(opts.level, opts.extreme)).map_err(err)?,
             )),
         })
     }
@@ -94,16 +144,23 @@ impl<W: Write> Write for Enc<W> {
 }
 
 /// `srcs` (files, directories with all below, symlinks as links; devices, FIFOs and sockets
-/// skipped) into the new archive `target`, each under its own name. `progress` counts bytes read.
+/// skipped) into the new archive `target` in `opts.format` (the caller names `target` with the
+/// matching suffix; the format is never read back from the name), each under its own name.
+/// Compression level is checked before any file is created; see [`PackOptions`] for its range.
+/// `progress` counts bytes read.
 pub fn pack(
     srcs: &[PathBuf],
     target: &Path,
+    opts: PackOptions,
     progress: &AtomicU64,
     cancel: &AtomicBool,
 ) -> Result<()> {
-    let format = Format::detect(target).ok_or_else(|| {
-        err("unknown archive type: use .zip, .tar, .tar.gz, .tar.bz2, .tar.xz, .gz, .bz2 or .xz")
-    })?;
+    if !level_valid(opts.format, opts.level) {
+        return Err(err(format!(
+            "compression level out of range: {}",
+            opts.level
+        )));
+    }
     if fs::symlink_metadata(target).is_ok() {
         return Err(err(format!("{} exists", target.display())));
     }
@@ -125,11 +182,13 @@ pub fn pack(
         walk(src, name.to_owned(), &skip, &mut items, cancel)?;
     }
     let out = BufWriter::new(tmp.as_file().try_clone().map_err(io_err(tmp.path()))?);
-    let res = match format {
-        Format::Zip => write_zip(&items, out, progress, cancel),
-        Format::Tar(c) => write_tar(&items, Enc::new(c, out)?, progress, cancel),
+    let res = match opts.format {
+        Format::Zip => write_zip(&items, out, opts.level, progress, cancel),
+        Format::Tar(c) => write_tar(&items, Enc::new(c, out, opts)?, progress, cancel),
         Format::Single(c) => match items.as_slice() {
-            [one] if one.meta.is_file() => write_single(one, Enc::new(c, out)?, progress, cancel),
+            [one] if one.meta.is_file() => {
+                write_single(one, Enc::new(c, out, opts)?, progress, cancel)
+            }
             _ => Err(err(
                 "compresses one file only: use .tar.gz etc. for several",
             )),
@@ -244,13 +303,20 @@ fn zip_time(t: SystemTime) -> Option<zip::DateTime> {
 fn write_zip(
     items: &[Item],
     out: impl Write + io::Seek,
+    level: u32,
     progress: &AtomicU64,
     cancel: &AtomicBool,
 ) -> Result<()> {
     let mut z = zip::ZipWriter::new(out);
     for it in items {
+        let (method, cl) = if level == 0 {
+            (zip::CompressionMethod::Stored, None)
+        } else {
+            (zip::CompressionMethod::Deflated, Some(i64::from(level)))
+        };
         let mut o = zip::write::SimpleFileOptions::default()
-            .compression_method(zip::CompressionMethod::Deflated)
+            .compression_method(method)
+            .compression_level(cl)
             .large_file(it.meta.len() >= u64::from(u32::MAX));
         if let Some(t) = it.meta.modified().ok().and_then(zip_time) {
             o = o.last_modified_time(t);
@@ -325,6 +391,13 @@ mod tests {
         (AtomicU64::new(0), AtomicBool::new(false))
     }
 
+    fn opts(target: &Path) -> PackOptions {
+        PackOptions {
+            format: Format::detect(target).unwrap(),
+            ..PackOptions::default()
+        }
+    }
+
     fn tree(root: &Path) -> PathBuf {
         let d = root.join("d");
         fs::create_dir_all(d.join("e")).unwrap();
@@ -343,7 +416,7 @@ mod tests {
         let (p, c) = no();
         for ext in ["zip", "tar", "tar.gz", "tar.bz2", "tar.xz"] {
             let target = tmp.path().join(format!("out.{ext}"));
-            pack(&[d.clone(), one.clone()], &target, &p, &c).unwrap();
+            pack(&[d.clone(), one.clone()], &target, opts(&target), &p, &c).unwrap();
             let a = Archive::open(&target, &p, &c).unwrap();
             let mut names: Vec<_> = a.items.iter().map(|i| i.path.clone()).collect();
             names.sort();
@@ -364,13 +437,13 @@ mod tests {
         }
         for ext in ["gz", "bz2", "xz"] {
             let target = tmp.path().join(format!("one.txt.{ext}"));
-            pack(std::slice::from_ref(&one), &target, &p, &c).unwrap();
+            pack(std::slice::from_ref(&one), &target, opts(&target), &p, &c).unwrap();
             let a = Archive::open(&target, &p, &c).unwrap();
             let (_t, f) = a.extract_temp("one.txt", u64::MAX, &p, &c).unwrap();
             assert_eq!(fs::read(f).unwrap(), b"single", "{ext}");
             // a directory or several files cannot be one compressed file
             let bad = tmp.path().join(format!("d.{ext}"));
-            assert!(pack(std::slice::from_ref(&d), &bad, &p, &c).is_err());
+            assert!(pack(std::slice::from_ref(&d), &bad, opts(&bad), &p, &c).is_err());
             assert!(!bad.exists());
         }
     }
@@ -381,7 +454,7 @@ mod tests {
         let d = tree(tmp.path());
         let (p, c) = no();
         let target = tmp.path().join("x.tar.gz");
-        pack(std::slice::from_ref(&d), &target, &p, &c).unwrap();
+        pack(std::slice::from_ref(&d), &target, opts(&target), &p, &c).unwrap();
         let a = Archive::open(&target, &p, &c).unwrap();
         let out = tmp.path().join("out");
         a.unpack(&out, &p, &c).unwrap();
@@ -403,7 +476,7 @@ mod tests {
         let (p, c) = no();
         for ext in ["zip", "tar.xz"] {
             let target = tmp.path().join(format!("m.{ext}"));
-            pack(&[d.clone(), one.clone()], &target, &p, &c).unwrap();
+            pack(&[d.clone(), one.clone()], &target, opts(&target), &p, &c).unwrap();
             let out = tmp.path().join(format!("out-{ext}"));
             Archive::open(&target, &p, &c)
                 .unwrap()
@@ -428,16 +501,22 @@ mod tests {
         let target = tmp.path().join("x.zip");
         fs::write(&target, "mine").unwrap();
         let (p, c) = no();
-        assert!(pack(std::slice::from_ref(&d), &target, &p, &c).is_err());
+        assert!(pack(std::slice::from_ref(&d), &target, opts(&target), &p, &c).is_err());
         assert_eq!(fs::read(&target).unwrap(), b"mine");
-        // unknown type and missing source: no archive, no temp file left
-        assert!(pack(std::slice::from_ref(&d), &tmp.path().join("x.rar"), &p, &c).is_err());
+        // missing source: no archive, no temp file left
         let gone = tmp.path().join("gone");
-        assert!(pack(&[gone], &tmp.path().join("y.tar"), &p, &c).is_err());
+        let y = tmp.path().join("y.tar");
+        assert!(pack(&[gone], &y, opts(&y), &p, &c).is_err());
         c.store(true, Ordering::Relaxed);
         let cancelled = tmp.path().join("z.tar");
         assert!(matches!(
-            pack(std::slice::from_ref(&d), &cancelled, &p, &c),
+            pack(
+                std::slice::from_ref(&d),
+                &cancelled,
+                opts(&cancelled),
+                &p,
+                &c
+            ),
             Err(Error::Cancelled)
         ));
         let left: Vec<_> = fs::read_dir(tmp.path())
@@ -454,7 +533,7 @@ mod tests {
         let d = tree(tmp.path());
         let target = d.join("self.tar");
         let (p, c) = no();
-        pack(std::slice::from_ref(&d), &target, &p, &c).unwrap();
+        pack(std::slice::from_ref(&d), &target, opts(&target), &p, &c).unwrap();
         let a = Archive::open(&target, &p, &c).unwrap();
         assert!(a.items.iter().all(|i| !i.path.contains(".tc-tmp-")));
     }
@@ -490,7 +569,7 @@ mod tests {
         }
         let target = tmp.path().join("bad.tar");
         let (p, c) = no();
-        assert!(pack(std::slice::from_ref(&d), &target, &p, &c).is_err());
+        assert!(pack(std::slice::from_ref(&d), &target, opts(&target), &p, &c).is_err());
         assert!(!target.exists());
     }
 
@@ -504,10 +583,237 @@ mod tests {
         let (p, c) = no();
         for ext in ["zip", "tar"] {
             let target = tmp.path().join(format!("l.{ext}"));
-            pack(std::slice::from_ref(&d), &target, &p, &c).unwrap();
+            pack(std::slice::from_ref(&d), &target, opts(&target), &p, &c).unwrap();
             let a = Archive::open(&target, &p, &c).unwrap();
             let links: Vec<_> = a.items.iter().filter(|i| i.link).map(|i| &i.path).collect();
             assert_eq!(links.len(), 2, "{ext}");
+        }
+    }
+
+    /// Pack `srcs` to `target` and unpack into a fresh directory next to it.
+    fn roundtrip(srcs: &[PathBuf], target: &Path, o: PackOptions) -> PathBuf {
+        let (p, c) = no();
+        pack(srcs, target, o, &p, &c).unwrap();
+        let out = target.parent().unwrap().join(format!(
+            "{}.out",
+            target.file_name().unwrap().to_string_lossy()
+        ));
+        Archive::open(target, &p, &c)
+            .unwrap()
+            .unpack(&out, &p, &c)
+            .unwrap();
+        out
+    }
+
+    #[test]
+    fn zip_dropdown_levels_roundtrip_and_store_method() {
+        use zip::CompressionMethod::{Deflated, Stored};
+        let tmp = tempfile::tempdir().unwrap();
+        let d = tree(tmp.path());
+        let one = tmp.path().join("one.txt");
+        fs::write(&one, "single").unwrap();
+        for (level, method) in [(0, Stored), (1, Deflated), (6, Deflated), (9, Deflated)] {
+            let target = tmp.path().join(format!("z{level}.zip"));
+            let out = roundtrip(
+                &[d.clone(), one.clone()],
+                &target,
+                PackOptions {
+                    format: Format::Zip,
+                    level,
+                    extreme: false,
+                },
+            );
+            assert_eq!(fs::read(out.join("d/e/deep.txt")).unwrap(), b"deep");
+            assert_eq!(fs::read(out.join("one.txt")).unwrap(), b"single");
+            let f = File::open(&target).unwrap();
+            let mut z = zip::ZipArchive::new(f).unwrap();
+            assert_eq!(
+                z.by_name("one.txt").unwrap().compression(),
+                method,
+                "level {level}"
+            );
+        }
+    }
+
+    #[test]
+    fn compressed_tar_and_single_dropdown_levels_roundtrip() {
+        let tmp = tempfile::tempdir().unwrap();
+        let one = tmp.path().join("one.txt");
+        let content = b"single content to compress at every level";
+        fs::write(&one, content).unwrap();
+        let d = tree(tmp.path());
+        for (suffix, fmt) in [
+            (".gz", Format::Single(Codec::Gz)),
+            (".tar.gz", Format::Tar(Codec::Gz)),
+        ] {
+            for level in [0, 1, 6, 9] {
+                let target = tmp.path().join(format!("g{level}{suffix}"));
+                let srcs = if fmt == Format::Single(Codec::Gz) {
+                    vec![one.clone()]
+                } else {
+                    vec![d.clone(), one.clone()]
+                };
+                let out = roundtrip(
+                    &srcs,
+                    &target,
+                    PackOptions {
+                        format: fmt,
+                        level,
+                        extreme: false,
+                    },
+                );
+                let inner = if fmt == Format::Single(Codec::Gz) {
+                    format!("g{level}")
+                } else {
+                    "one.txt".to_owned()
+                };
+                assert_eq!(fs::read(out.join(inner)).unwrap(), content);
+            }
+        }
+        for (suffix, fmt, levels) in [
+            (".bz2", Format::Single(Codec::Bz2), &[1, 6, 9][..]),
+            (".tar.bz2", Format::Tar(Codec::Bz2), &[1, 6, 9][..]),
+            (".xz", Format::Single(Codec::Xz), &[0, 6, 9][..]),
+            (".tar.xz", Format::Tar(Codec::Xz), &[0, 6, 9][..]),
+        ] {
+            for &level in levels {
+                let target = tmp.path().join(format!("c{level}{suffix}"));
+                let single = matches!(fmt, Format::Single(_));
+                let srcs = if single {
+                    vec![one.clone()]
+                } else {
+                    vec![d.clone()]
+                };
+                let out = roundtrip(
+                    &srcs,
+                    &target,
+                    PackOptions {
+                        format: fmt,
+                        level,
+                        extreme: false,
+                    },
+                );
+                if single {
+                    assert_eq!(fs::read(out.join(format!("c{level}"))).unwrap(), content);
+                } else {
+                    assert_eq!(fs::read(out.join("d/e/deep.txt")).unwrap(), b"deep");
+                }
+            }
+        }
+        // xz -9e (preset 9, extreme)
+        let xz_extreme = tmp.path().join("x9e.tar.xz");
+        let out = roundtrip(
+            std::slice::from_ref(&d),
+            &xz_extreme,
+            PackOptions {
+                format: Format::Tar(Codec::Xz),
+                level: 9,
+                extreme: true,
+            },
+        );
+        assert_eq!(fs::read(out.join("d/e/deep.txt")).unwrap(), b"deep");
+        let single_xz = tmp.path().join("x9e.xz");
+        let out = roundtrip(
+            std::slice::from_ref(&one),
+            &single_xz,
+            PackOptions {
+                format: Format::Single(Codec::Xz),
+                level: 9,
+                extreme: true,
+            },
+        );
+        assert_eq!(fs::read(out.join("x9e")).unwrap(), content);
+    }
+
+    #[test]
+    fn invalid_levels_fail_before_target_creation() {
+        let tmp = tempfile::tempdir().unwrap();
+        let one = tmp.path().join("one.txt");
+        fs::write(&one, "x").unwrap();
+        let (p, c) = no();
+        for (i, (format, level)) in [
+            (Format::Single(Codec::Bz2), 0),
+            (Format::Tar(Codec::Bz2), 0),
+            (Format::Single(Codec::Bz2), 10),
+            (Format::Single(Codec::Gz), 10),
+            (Format::Tar(Codec::Gz), 10),
+            (Format::Single(Codec::Xz), 10),
+            (Format::Tar(Codec::Xz), 10),
+            (Format::Zip, 10),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let target = tmp.path().join(format!("bad{i}.zip"));
+            assert!(
+                pack(
+                    std::slice::from_ref(&one),
+                    &target,
+                    PackOptions {
+                        format,
+                        level,
+                        extreme: false
+                    },
+                    &p,
+                    &c
+                )
+                .is_err(),
+                "{format:?} level {level}"
+            );
+            assert!(!target.exists());
+        }
+        assert!(fs::read_dir(tmp.path()).unwrap().all(|e| {
+            !e.unwrap()
+                .file_name()
+                .to_string_lossy()
+                .starts_with(".tc-tmp-")
+        }));
+    }
+
+    #[test]
+    fn format_comes_from_options_not_target_name() {
+        use std::io::Read as _;
+        let tmp = tempfile::tempdir().unwrap();
+        let one = tmp.path().join("one.txt");
+        fs::write(&one, "raw payload").unwrap();
+        let target = tmp.path().join("x.tar.gz");
+        let (p, c) = no();
+        pack(
+            std::slice::from_ref(&one),
+            &target,
+            PackOptions {
+                format: Format::Single(Codec::Gz),
+                level: 6,
+                extreme: false,
+            },
+            &p,
+            &c,
+        )
+        .unwrap();
+        // decoded directly as one gzip stream (not tar inside gzip): no 512-byte tar header
+        let mut s = String::new();
+        flate2::read::GzDecoder::new(File::open(&target).unwrap())
+            .read_to_string(&mut s)
+            .unwrap();
+        assert_eq!(s, "raw payload");
+    }
+
+    #[test]
+    fn xz_extreme_options_match_liblzma_presets() {
+        for level in [0, 1, 2, 3, 4, 5, 6, 7, 8, 9] {
+            let plain = xz_options(level, false);
+            let ext = xz_options(level, true);
+            assert_eq!(ext.lzma_options.dict_size, plain.lzma_options.dict_size);
+            assert_eq!(ext.lzma_options.lc, plain.lzma_options.lc);
+            assert_eq!(ext.lzma_options.mode, lzma_rust2::EncodeMode::Normal);
+            assert_eq!(ext.lzma_options.mf, lzma_rust2::MfType::Bt4);
+            let (nice, depth) = if level == 3 || level == 5 {
+                (192, 0)
+            } else {
+                (273, 512)
+            };
+            assert_eq!(ext.lzma_options.nice_len, nice, "level {level}");
+            assert_eq!(ext.lzma_options.depth_limit, depth, "level {level}");
         }
     }
 }

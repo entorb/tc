@@ -92,6 +92,7 @@ impl App {
             ),
             ("update_day".to_owned(), self.update_day.clone().into()),
             ("editor".to_owned(), self.editor.clone().into_os_string()),
+            ("pack_format".to_owned(), self.pack_format.clone().into()),
         ];
         for (side, name) in SIDES.iter().enumerate() {
             // ring layout of `tab_key`: shown panel is tab `tab[side]`, `tabs[side]` follow it
@@ -165,6 +166,35 @@ impl App {
         }
         if let Some((_, ed)) = kv.iter().find(|(k, _)| k == "editor") {
             self.editor = PathBuf::from(ed);
+        }
+        if let Some(v) = kv
+            .iter()
+            .find(|(k, _)| k == "pack_format")
+            .and_then(|(_, v)| v.to_str())
+            .filter(|v| super::pack::is_known_pack_suffix(v))
+        {
+            self.pack_format = v.to_owned();
+        }
+    }
+
+    /// Remember the pack type suffix right away, merging into `settings` so foreign keys stay.
+    /// Never blocks packing on an error (reported in `note`); an unreadable file is not overwritten.
+    pub(super) fn remember_pack_format(&mut self, suffix: &str) {
+        self.pack_format = suffix.to_owned();
+        let Some(dir) = &self.config_dir else {
+            return;
+        };
+        let file = dir.join("settings");
+        match settings::load(&file) {
+            Ok(kv) => {
+                let mut kv: Vec<(String, OsString)> =
+                    kv.into_iter().filter(|(k, _)| k != "pack_format").collect();
+                kv.push(("pack_format".to_owned(), suffix.into()));
+                if let Err(e) = settings::save(&file, &kv) {
+                    self.note = format!("Cannot save settings: {e:#}");
+                }
+            }
+            Err(e) => self.note = format!("Cannot read settings: {e:#}"),
         }
     }
 
@@ -397,5 +427,78 @@ mod tests {
         let saved = tc_core::cmdline::load_history(&tmp.path().join("cfg/sync-forms")).unwrap();
         let off = format!("{}=0", super::super::tools::sync::S_NODATE);
         assert!(saved.last().is_some_and(|l| l.starts_with(&off)));
+    }
+
+    #[test]
+    fn pack_format_persists_immediately_and_in_session() {
+        let tmp = tempfile::tempdir().unwrap();
+        let mut a = app(tmp.path());
+        let file = tmp.path().join("cfg/settings");
+        settings::save(
+            &file,
+            &[
+                ("zoom".to_owned(), "1.3".into()),
+                ("foreign_key".to_owned(), "keep".into()),
+                ("pack_format".to_owned(), ".zip".into()),
+            ],
+        )
+        .unwrap();
+
+        a.remember_pack_format(".tar.xz");
+        let kv = settings::load(&file).unwrap();
+        let pf: Vec<_> = kv.iter().filter(|(k, _)| k == "pack_format").collect();
+        assert_eq!(pf.len(), 1);
+        assert_eq!(pf[0].1.to_str(), Some(".tar.xz"));
+        assert!(kv.iter().any(|(k, v)| k == "foreign_key" && v == "keep"));
+        assert!(kv.iter().any(|(k, v)| k == "zoom" && v == "1.3"));
+
+        // quitting rewrites `settings` from `session()` alone: pack_format must survive it
+        a.save_session().unwrap();
+        let saved = settings::load(&file).unwrap();
+        assert!(
+            saved
+                .iter()
+                .any(|(k, v)| k == "pack_format" && v == ".tar.xz")
+        );
+        assert!(saved.iter().any(|(k, _)| k == "active"));
+        assert!(saved.iter().any(|(k, _)| k == "left"));
+
+        let mut dst = app(tmp.path());
+        dst.restore_session(&saved);
+        assert_eq!(dst.pack_format, ".tar.xz");
+
+        // unknown suffix in settings ignored
+        let bad: Vec<(String, std::ffi::OsString)> = saved
+            .into_iter()
+            .map(|(k, v)| {
+                let v = if k == "pack_format" { ".rar".into() } else { v };
+                (k, v)
+            })
+            .collect();
+        let mut dst = app(tmp.path());
+        dst.restore_session(&bad);
+        assert_eq!(dst.pack_format, ".zip");
+
+        // after "Delete config files" (config_dir None): memory updated, disk untouched
+        let before = std::fs::read(&file).unwrap();
+        a.config_dir = None;
+        a.remember_pack_format(".xz");
+        assert_eq!(a.pack_format, ".xz");
+        assert_eq!(std::fs::read(&file).unwrap(), before);
+    }
+
+    #[test]
+    fn pack_format_unreadable_settings_not_overwritten() {
+        let tmp = tempfile::tempdir().unwrap();
+        let mut a = app(tmp.path());
+        let dir = tmp.path().join("cfg");
+        std::fs::create_dir_all(&dir).unwrap();
+        let file = dir.join("settings");
+        // a directory named `settings` makes load fail with an IO error
+        std::fs::create_dir(&file).unwrap();
+        a.remember_pack_format(".gz");
+        assert_eq!(a.pack_format, ".gz");
+        assert!(a.note.starts_with("Cannot read settings"), "{}", a.note);
+        assert!(file.is_dir());
     }
 }

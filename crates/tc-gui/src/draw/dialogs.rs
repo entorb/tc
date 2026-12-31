@@ -1,13 +1,13 @@
 use super::help::show_help;
 use super::widgets::{line_edit, list_button, text_box};
-use super::{ACCENT, MUTED, TEXT, icons, modal};
+use super::{ACCENT, MUTED, TEXT, icons, modal, mono};
 use eframe::egui::{
     self, Align, Button, Color32, ComboBox, Context, Label, Layout, ModalResponse, Response,
     RichText, ScrollArea, Sense, Sides, Ui, vec2,
 };
 use tc_gui::app::{
-    App, BmClick, BookmarkForm, BookmarkRow, ConnForm, FilterForm, FormRow, Mode, PropsForm,
-    SettingsForm, VERSION,
+    App, BmClick, BookmarkForm, BookmarkRow, ConnForm, FilterForm, FormRow, Mode, PackClick,
+    PackForm, PropsForm, SettingsForm, VERSION,
 };
 use tc_gui::fmt::{self, Dialog, dialog, input_dialog, ncdu_progress};
 use tc_gui::fmt::{ProcInfo, top_confirm, top_info};
@@ -31,6 +31,8 @@ pub(super) enum FormAct {
     Insert(&'static str),
     /// Multi-rename Editor text changed.
     Editor,
+    /// Pack dialog click.
+    Pack(PackClick),
 }
 pub(super) fn overlays(ctx: &Context, app: &mut App) {
     let mut pressed = None;
@@ -52,6 +54,7 @@ pub(super) fn overlays(ctx: &Context, app: &mut App) {
         (None, Mode::Settings(form)) => show_settings(ctx, form),
         (None, Mode::Update { tag, check }) => show_update(ctx, tag, *check),
         (None, Mode::Props(form)) => show_props(ctx, form),
+        (None, Mode::Pack(form)) => show_pack(ctx, form),
         (None, Mode::BookmarkEdit(form)) => show_bookmark_edit(ctx, form),
         (None, Mode::Filter(form)) => show_filter(ctx, form),
         (None, Mode::ConnEdit(form)) => show_conn_form(ctx, form),
@@ -124,6 +127,7 @@ pub(super) fn apply(app: &mut App, act: Option<FormAct>) {
         Some(FormAct::Tab(t)) => app.tab_click(t),
         Some(FormAct::Insert(s)) => app.rename_insert(s),
         Some(FormAct::Editor) => app.rename_editor_changed(),
+        Some(FormAct::Pack(c)) => app.pack_click(c),
         Some(FormAct::Pick(by, double)) => {
             let key = if by < 0 { KeyCode::Up } else { KeyCode::Down };
             for _ in 0..by.unsigned_abs() {
@@ -610,6 +614,156 @@ fn show_props(ctx: &Context, form: &PropsForm) -> Option<FormAct> {
         ui.label(RichText::new(lines).monospace());
         act.or(ok_cancel(ui, "Apply"))
     }))
+}
+
+/// Fixed width of Pack dialog text and dropdown cells (also across suffix changes).
+const PACK_FIELD_W: f32 = 420.0;
+
+fn show_pack(ctx: &Context, form: &PackForm) -> Option<FormAct> {
+    or_outside(modal("pack").show(ctx, |ui| {
+        ui.set_width(560.0);
+        let x = title_bar(ui, "Pack");
+        ui.label(RichText::new(format!("Pack {} item(s)", form.item_count())).color(MUTED));
+        let fields = pack_fields(ui, form);
+        let error = pack_error(ui, form);
+        let buttons = pack_ok_cancel(ui);
+        x.or(fields).or(error).or(buttons)
+    }))
+}
+
+fn pack_error(ui: &mut Ui, form: &PackForm) -> Option<FormAct> {
+    if let Some(e) = &form.error {
+        ui.label(RichText::new(e).color(Color32::LIGHT_RED));
+    }
+    None
+}
+
+fn pack_ok_cancel(ui: &mut Ui) -> Option<FormAct> {
+    ui.separator();
+    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+        if pack_button(ui, "Pack") {
+            Some(FormAct::Key(KeyCode::Enter))
+        } else if pack_button(ui, "Cancel") {
+            Some(FormAct::Key(KeyCode::Esc))
+        } else {
+            None
+        }
+    })
+    .inner
+}
+
+fn pack_button(ui: &mut Ui, label: &str) -> bool {
+    ui.add(Button::new(label).sense(Sense::CLICK)).clicked()
+}
+
+fn pack_fields(ui: &mut Ui, form: &PackForm) -> Option<FormAct> {
+    egui::Grid::new("pack-fields")
+        .num_columns(2)
+        .spacing(vec2(12.0, 6.0))
+        .show(ui, |ui| {
+            let mut a = pack_name_row(ui, form);
+            ui.end_row();
+            a = a.or(pack_type_row(ui, form));
+            ui.end_row();
+            if form.level_labels().is_some() {
+                a = a.or(pack_level_row(ui, form));
+                ui.end_row();
+            }
+            a = a.or(pack_folder_row(ui, form));
+            ui.end_row();
+            a
+        })
+        .inner
+}
+
+fn pack_label(ui: &mut Ui, text: &str, focused: bool) -> bool {
+    let color = if focused { ACCENT } else { TEXT };
+    ui.add(Label::new(RichText::new(text).color(color).strong()).sense(Sense::click()))
+        .clicked()
+}
+
+fn pack_name_row(ui: &mut Ui, form: &PackForm) -> Option<FormAct> {
+    let hit = pack_label(ui, "File name", form.focus == 0);
+    let suffix_w = ui
+        .painter()
+        .layout_no_wrap(form.suffix().to_owned(), mono(), MUTED)
+        .size()
+        .x;
+    let item_w = (PACK_FIELD_W - suffix_w - ui.spacing().item_spacing.x).max(100.0);
+    let h = ui.spacing().interact_size.y;
+    let r = ui
+        .allocate_ui(vec2(PACK_FIELD_W, h), |ui| {
+            ui.set_width(PACK_FIELD_W);
+            ui.horizontal(|ui| pack_name_input(ui, form, item_w, h))
+        })
+        .inner
+        .inner;
+    if hit || r.clicked() {
+        Some(FormAct::Pack(PackClick::Focus(0)))
+    } else {
+        None
+    }
+}
+
+fn pack_name_input(ui: &mut Ui, form: &PackForm, item_w: f32, h: f32) -> Response {
+    let r = ui
+        .allocate_ui(vec2(item_w, h), |ui| {
+            ui.set_width(item_w);
+            text_box(ui, &form.name, form.focus == 0)
+        })
+        .inner;
+    ui.label(RichText::new(form.suffix()).color(MUTED));
+    r
+}
+
+fn pack_folder_row(ui: &mut Ui, form: &PackForm) -> Option<FormAct> {
+    let hit = pack_label(ui, "Folder", form.focus == 3);
+    let h = ui.spacing().interact_size.y;
+    let r = ui
+        .allocate_ui(vec2(PACK_FIELD_W, h), |ui| {
+            ui.set_width(PACK_FIELD_W);
+            text_box(ui, &form.folder, form.focus == 3)
+        })
+        .inner;
+    if hit || r.clicked() {
+        Some(FormAct::Pack(PackClick::Focus(3)))
+    } else {
+        None
+    }
+}
+
+fn pack_type_row(ui: &mut Ui, form: &PackForm) -> Option<FormAct> {
+    let hit = pack_label(ui, "Type", form.focus == 1);
+    let mut pick = form.type_idx;
+    let labels = form.type_labels();
+    let r =
+        ComboBox::from_id_salt("pack-type").show_index(ui, &mut pick, labels.len(), |j| labels[j]);
+    unfocus(&r);
+    if r.changed() {
+        Some(FormAct::Pack(PackClick::Type(pick)))
+    } else if hit {
+        Some(FormAct::Pack(PackClick::CycleType))
+    } else {
+        None
+    }
+}
+
+fn pack_level_row(ui: &mut Ui, form: &PackForm) -> Option<FormAct> {
+    let hit = pack_label(ui, "Compression", form.focus == 2);
+    let Some(labels) = form.level_labels() else {
+        return hit.then_some(FormAct::Pack(PackClick::CycleLevel));
+    };
+    let mut pick = form.level_idx;
+    let r =
+        ComboBox::from_id_salt("pack-level").show_index(ui, &mut pick, labels.len(), |j| labels[j]);
+    unfocus(&r);
+    if r.changed() {
+        Some(FormAct::Pack(PackClick::Level(pick)))
+    } else if hit {
+        Some(FormAct::Pack(PackClick::CycleLevel))
+    } else {
+        None
+    }
 }
 
 /// Form as a label | widget grid, the focused row's label highlighted, and the error under it.

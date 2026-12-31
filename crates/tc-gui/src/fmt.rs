@@ -26,8 +26,8 @@ use tc_core::sync::{Item, Status};
 pub use db::{db_cell, db_heading, db_note, db_object_row, db_status};
 pub use help::{
     HELP_CONFLICT, HELP_DB, HELP_EDIT, HELP_FIND_FORM, HELP_FOUND, HELP_LISTS, HELP_MAIN,
-    HELP_NCDU, HELP_PROPS, HELP_RENAME, HELP_SEARCH, HELP_SETTINGS, HELP_SYNC, HELP_TOP, HELP_VIEW,
-    HelpLine, help, help_filter, help_line, key_help,
+    HELP_NCDU, HELP_PACK, HELP_PROPS, HELP_RENAME, HELP_SEARCH, HELP_SETTINGS, HELP_SYNC, HELP_TOP,
+    HELP_VIEW, HelpLine, help, help_filter, help_line, key_help,
 };
 pub use ncdu::{
     NCDU_FILTER_INFO, NcduCols, kind_rgb, ncdu_cols, ncdu_footer, ncdu_info, ncdu_progress,
@@ -260,12 +260,9 @@ fn text<'a>(title: &'a str, text: String) -> Option<Dialog<'a>> {
     Some(Dialog::Text { title, text })
 }
 
-/// Question above the path of the copy / move / pack / unpack prompt.
+/// Question above the path of the copy / move / unpack prompt.
 fn transfer_head(op: Op, n: usize) -> String {
     match op {
-        Op::Pack => format!(
-            "Pack {n} item(s) into the new archive (type by extension: .zip .tar .tar.gz .tar.bz2 .tar.xz; one file: .gz .bz2 .xz):"
-        ),
         Op::Unpack => format!("Unpack {n} archive(s) into the directory:"),
         _ => format!("{} {n} item(s) to (edit name or directory):", op.verb()),
     }

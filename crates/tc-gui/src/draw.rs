@@ -12,6 +12,8 @@ mod panel;
 mod sim;
 #[cfg(test)]
 mod sim_footer;
+#[cfg(test)]
+mod sim_pack;
 use self::panel::draw_panel;
 mod lists;
 use self::lists::{draw_found, draw_ncdu, draw_sync, draw_top, status_line};

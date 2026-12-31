@@ -54,6 +54,7 @@ pub use menu::{
     ENTRY_MENU, FOOTER, Footer, MENUS, MenuItem, ModBar, NCDU_FOOTER, TOOLBAR, TOP_FOOTER,
     ToolItem, help_action, zoom_step,
 };
+pub use pack::{PackClick, PackForm};
 pub use panel_filter::FilterForm;
 pub use props::PropsForm;
 pub use report::report;
@@ -80,8 +81,6 @@ pub enum Op {
     Delete,
     /// Shift+F8: delete without the trash.
     Wipe,
-    /// Alt+F5: marked entries into a new archive.
-    Pack,
     /// Alt+F6: archives into a directory.
     Unpack,
 }
@@ -92,7 +91,6 @@ impl Op {
             Op::Copy => "Copy",
             Op::Move => "Move",
             Op::Delete | Op::Wipe => "Delete",
-            Op::Pack => "Pack",
             Op::Unpack => "Unpack",
         }
     }
@@ -192,6 +190,8 @@ pub enum Mode {
     Settings(SettingsForm),
     /// File properties form (Alt+Enter): mode, owner, group.
     Props(Box<PropsForm>),
+    /// Alt+F5 pack dialog: name, type, compression, folder.
+    Pack(Box<PackForm>),
 }
 
 enum Done {
@@ -239,6 +239,8 @@ pub struct App {
     pub help_filter: String,
     /// Font scale (Ctrl+= / Ctrl+-), saved in the settings.
     pub zoom: f32,
+    /// Last pack type suffix chosen in Alt+F5 (`.zip` default), saved in settings on Pack.
+    pub pack_format: String,
     /// Selected line of the filtered help text.
     pub help_sel: usize,
     /// Visible text rows of the help popup, set by the UI.
@@ -363,6 +365,7 @@ impl App {
             help_scroll: 0,
             help_filter: String::new(),
             zoom: 1.0,
+            pack_format: ".zip".to_owned(),
             help_sel: 0,
             help_rows: 0,
             search: None,
@@ -497,13 +500,12 @@ impl App {
             Mode::Update { tag, check } => self.update_key(key.code, tag, check),
             Mode::Settings(form) => self.settings_key(key, form),
             Mode::Props(form) => self.props_key(key, form),
+            Mode::Pack(form) => self.pack_key(key, form),
             Mode::Transfer(op, targets, mut text) => match key.code {
                 KeyCode::Enter | KeyCode::Esc if self.drop_dest.is_some() => {
                     self.drop_key(key.code, &targets, &text.text);
                 }
-                KeyCode::Enter if matches!(op, Op::Pack | Op::Unpack) => {
-                    self.pack_run(op, targets, &text.text)
-                }
+                KeyCode::Enter if op == Op::Unpack => self.unpack_run(targets, &text.text),
                 KeyCode::Enter => self.run(op, &targets, &text.text),
                 KeyCode::Esc => {}
                 _ => {

@@ -183,12 +183,15 @@ Ctrl+Shift+F5   symlink to the cursor entry in the other
                 panel's directory; asks the target, then the link
                 path; never replaces; local panels only
 Hard link       (F9 File) same for a hard link; files only
-Alt+F5          pack marked entries (else the cursor one) into
-                a new archive, by default in the other panel;
-                type by extension: .zip .tar .tar.gz .tar.bz2
-                .tar.xz, one file also .gz .bz2 .xz; symlinks
-                stored as links, devices / FIFOs skipped; names
-                that are not UTF-8 refused; never replaces a file;
+Alt+F5          pack marked entries (else the cursor one) in
+                the pack dialog (F1 there): file name with the
+                chosen suffix appended, editable folder (default
+                the other panel's), type dropdown (zip, xz, tar.xz,
+                tar, tar.gz, tar.bz2, gz, bz2; gz / bz2 / xz take
+                one file only and are hidden otherwise), level
+                dropdown where supported; last type remembered;
+                symlinks stored as links, devices / FIFOs skipped,
+                non-UTF-8 names refused; never replaces a file;
                 local panels only
 Alt+F6          unpack marked archives (else the cursor one) into
                 a directory, by default the other panel's; refuses
@@ -336,6 +339,50 @@ directories are not entered.
 Enter           apply; stops at the first error, what was done
                 stays done; Esc cancels while it runs
 Esc / F10       close";
+pub const HELP_PACK: &str = "\
+== Fields ==
+Tab / Shift+Tab next / previous field (Up / Down too); skips
+                Compression when Type is tar
+Left/Right      previous / next choice on Type or Compression;
+                move caret in File name and Folder
+Space           next choice on Type or Compression (types a
+                space in File name and Folder)
+Click           a label focuses its field (Type / Compression
+                label cycles); dropdown picks a choice; buttons
+                run Pack / Cancel like Enter / Esc
+
+== Options ==
+Type: zip, xz, tar.xz, tar, tar.gz, tar.bz2, gz, bz2. xz, gz and
+bz2 compress one regular file only (not a directory or link)
+and are only listed then. Switching Type resets Compression to
+that type's default.
+Compression levels (default marked, level 6):
+- zip: -0 (store, uncompressed), -1, -6 (default), -9 (max)
+- gz: -0 (no compression), -1, -6 (default), -9 (max)
+- bz2: -1, -6 (default), -9 (levels 1 to 9, no 0)
+- xz: -0, -6 (default), -9, -9e (preset 9 with extreme settings)
+- tar: uncompressed, no Compression row
+File name: name without archive ending; the chosen suffix is
+shown right of the field and appended.
+A known archive ending typed in File name is stripped once;
+'/' and '\\' are refused, as are empty names and '.' or '..'.
+Folder: starts at the other panel's directory when that is a
+local folder, else this panel's. A relative Folder is taken
+relative to this panel's directory, an absolute one as is; it
+must be an existing local directory.
+On Pack the chosen type suffix is saved to settings at once
+(cancel keeps the previous one); next Alt+F5 preselects it when
+allowed for the selection, else zip.
+
+== Run ==
+The archive is never written over an existing file: an existing
+target is refused with an inline error and nothing is written.
+Format comes from Type, not the file name; symlinks are stored
+as links, devices and FIFOs skipped, non-UTF-8 names refused.
+Local panels only. Packing runs in a worker (Esc cancels it).
+
+Enter           pack into the new archive; errors show inline
+Esc / F10       cancel";
 pub const HELP_FIND_FORM: &str = "\
 == Tabs ==
 F2 F3 F4 F5     show tab 1 to 4 (Name, Content, Folders,
@@ -831,6 +878,7 @@ pub fn help(mode: &Mode) -> (&'static str, &'static str) {
         Mode::FindForm(_) => ("Help: find files", HELP_FIND_FORM),
         Mode::Settings(_) => ("Help: settings", HELP_SETTINGS),
         Mode::Props(_) => ("Help: properties", HELP_PROPS),
+        Mode::Pack(_) => ("Help: pack", HELP_PACK),
         Mode::Found(_) => ("Help: found files", HELP_FOUND),
         Mode::Db(_) => ("Help: SQLite browser", HELP_DB),
         Mode::MultiRename(_) => ("Help: multi-rename", HELP_RENAME),

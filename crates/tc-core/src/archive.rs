@@ -17,7 +17,7 @@ use crate::panel::Entry;
 use crate::{Error, Result, io_err};
 
 mod pack;
-pub use pack::pack;
+pub use pack::{PackOptions, pack};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Codec {
