@@ -2,6 +2,7 @@ use std::fs;
 
 use super::{Error, Result, io_err};
 use std::path::Path;
+pub use tc_core::human;
 
 /// Above this the user is asked to use the viewer instead.
 const LARGE: u64 = 1 << 30;
@@ -10,20 +11,6 @@ const LARGE: u64 = 1 << 30;
 pub enum SizeCheck {
     Ok,
     Large(u64),
-}
-
-pub fn human(n: u64) -> String {
-    const UNITS: [&str; 4] = ["B", "K", "M", "G"];
-    let mut v = n as f64;
-    let mut i = 0;
-    while v >= 1024.0 && i < UNITS.len() - 1 {
-        v /= 1024.0;
-        i += 1;
-    }
-    if i == 0 {
-        return format!("{n} B");
-    }
-    format!("{v:.1} {}", UNITS[i])
 }
 
 /// Size checks from metadata only, nothing is read.

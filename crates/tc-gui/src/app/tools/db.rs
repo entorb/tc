@@ -8,8 +8,8 @@ use crate::{KeyCode, KeyEvent, KeyModifiers};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
-use tc_core::view::Viewer;
 use tc_db::{Cell, Db, Full, Object, Page, Query, Source, Worker};
+use tc_edit::view::Viewer;
 
 /// Text popup lines are cut here (cell values with long lines).
 const WRAP: usize = 100;

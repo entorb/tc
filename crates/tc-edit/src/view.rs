@@ -50,7 +50,7 @@ pub const TAB: usize = 4;
 
 impl Viewer {
     pub fn open(path: &Path) -> io::Result<Self> {
-        let file = crate::ops::open_regular(path)?;
+        let file = tc_core::ops::open_regular(path)?;
         let meta = file.metadata()?;
         let len = meta.len();
         // shortcut: guesses from the first chunk only, upgrade if later text differs
@@ -539,7 +539,7 @@ mod tests {
     #[test]
     fn search_both_directions() {
         let (_t, mut v) = viewer(b"alpha\nBeta\ngamma\nbeta two\n");
-        let re = crate::search::compile("^beta").unwrap();
+        let re = tc_core::search::compile("^beta").unwrap();
         assert!(v.search(&re, true).unwrap());
         assert_eq!(v.lines(1, 80).unwrap(), ["Beta"]);
         assert!(v.search(&re, true).unwrap());
@@ -549,7 +549,7 @@ mod tests {
         assert_eq!(v.lines(1, 80).unwrap(), ["Beta"]);
         assert!(!v.search(&re, false).unwrap());
         // $ must match before the line end
-        let re = crate::search::compile("gamma$").unwrap();
+        let re = tc_core::search::compile("gamma$").unwrap();
         assert!(v.search(&re, true).unwrap());
     }
 
@@ -641,7 +641,7 @@ mod tests {
         let (_t, mut v) =
             viewer(format!("{}\nneedle\n{}\nneedle\n", "x".repeat(20), "y".repeat(40)).as_bytes());
         v.set_hex(true).unwrap();
-        let re = crate::search::compile("needle").unwrap();
+        let re = tc_core::search::compile("needle").unwrap();
         assert!(v.search(&re, true).unwrap());
         assert!(v.rows(1, 80).unwrap()[0].1.starts_with("00000010  "));
         assert!(v.search(&re, true).unwrap());

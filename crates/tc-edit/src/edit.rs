@@ -11,7 +11,7 @@ use regex::Regex;
 use ropey::Rope;
 
 use crate::syntax::{self, Syntax};
-use crate::{Error, Result, io_err};
+use tc_core::{Error, Result, io_err};
 
 mod io;
 mod preview;
@@ -1075,7 +1075,7 @@ mod tests {
     #[test]
     fn find_wraps_both_ways() {
         let (_d, mut e) = editor("foo bar\nbaz foo\né foo");
-        let re = crate::search::compile("foo").unwrap();
+        let re = tc_core::search::compile("foo").unwrap();
         assert!(e.find(&re, true, true));
         assert_eq!(e.cursor, (0, 0)); // a match right at the cursor counts
         assert!(e.find(&re, true, true));
@@ -1090,7 +1090,7 @@ mod tests {
         assert_eq!(e.cursor, (2, 2));
         assert!(e.find(&re, false, true));
         assert_eq!(e.cursor, (1, 4));
-        assert!(!e.find(&crate::search::compile("nope").unwrap(), true, true));
+        assert!(!e.find(&tc_core::search::compile("nope").unwrap(), true, true));
         let (_d, mut e) = editor("one foo");
         assert!(e.find(&re, true, true)); // single match is found again after wrapping
         assert!(e.find(&re, true, true));
@@ -1173,7 +1173,7 @@ mod tests {
     fn replace_all_is_one_undo_step() {
         let (_d, mut e) = editor("a1 b2\nc\nd3");
         e.goto_idx(usize::MAX);
-        let re = crate::search::compile(r"([a-z])(\d)").unwrap();
+        let re = tc_core::search::compile(r"([a-z])(\d)").unwrap();
         assert_eq!(e.replace_all(&re, "${2}${1}"), 3);
         assert_eq!(text(&e), "1a 2b|c|3d");
         assert_eq!(e.replace_all(&re, "x"), 0);

@@ -3,8 +3,8 @@
 use super::{fit, thousands};
 use crate::app::Top;
 use tc_core::cmdline::LineEdit;
-use tc_core::edit::human;
 use tc_core::top::{Criteria, History, Point, Proc, ProcSort};
+use tc_edit::edit::human;
 
 /// Process monitor title: source, sort and filter.
 pub fn top_title(p: &Top) -> String {

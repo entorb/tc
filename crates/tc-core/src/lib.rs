@@ -5,7 +5,6 @@ use std::path::PathBuf;
 
 pub use tc_archive as archive;
 pub mod cmdline;
-pub mod edit;
 pub mod eta;
 pub mod find;
 pub mod hostclip;
@@ -19,10 +18,8 @@ pub mod rename;
 pub mod search;
 pub mod settings;
 pub mod sync;
-pub mod syntax;
 pub mod top;
 pub mod vfs;
-pub mod view;
 
 #[derive(Debug, thiserror::Error)]
 pub enum Error {
@@ -38,7 +35,7 @@ pub enum Error {
     IntoItself(PathBuf),
     #[error("invalid name: {0}")]
     InvalidName(String),
-    #[error("not enough free memory to edit (need {}, free {})", edit::human(*need), edit::human(*free))]
+    #[error("not enough free memory to edit (need {}, free {})", human(*need), human(*free))]
     OutOfMemory { need: u64, free: u64 },
     #[error("not a text file")]
     Binary,
@@ -75,7 +72,22 @@ impl From<tc_archive::Error> for Error {
 pub type Result<T> = std::result::Result<T, Error>;
 
 /// Attach the path to an io error.
-pub(crate) fn io_err(path: impl Into<PathBuf>) -> impl FnOnce(io::Error) -> Error {
+pub fn io_err(path: impl Into<PathBuf>) -> impl FnOnce(io::Error) -> Error {
     let path = path.into();
     move |source| Error::Io { path, source }
+}
+
+/// Human-readable byte size (`512 B`, `2.0 K`).
+pub fn human(n: u64) -> String {
+    const UNITS: [&str; 4] = ["B", "K", "M", "G"];
+    let mut v = n as f64;
+    let mut i = 0;
+    while v >= 1024.0 && i < UNITS.len() - 1 {
+        v /= 1024.0;
+        i += 1;
+    }
+    if i == 0 {
+        return format!("{n} B");
+    }
+    format!("{v:.1} {}", UNITS[i])
 }

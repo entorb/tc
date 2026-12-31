@@ -3,8 +3,8 @@
 use super::thousands;
 use crate::app::DbView;
 use std::sync::atomic::Ordering;
-use tc_core::edit::human;
 use tc_db::Cell;
+use tc_edit::edit::human;
 
 /// Grid text of a value; true for numbers (right-aligned) and NULL (dimmed) as (right, dim).
 pub fn db_cell(c: &Cell) -> (String, bool, bool) {

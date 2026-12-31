@@ -12,10 +12,10 @@ use std::sync::{Arc, Mutex};
 use std::thread;
 use std::time::{Duration, Instant};
 use tc_core::cmdline::LineEdit;
-use tc_core::edit;
 use tc_core::eta::Estimator;
 use tc_core::vfs::{self, Side};
 use tc_core::{Error, ops};
+use tc_edit::edit;
 
 /// Files copied (Ctrl+C) or cut (Ctrl+X) from a panel, pasted with Ctrl+V into the active one.
 #[derive(Clone)]

@@ -5304,12 +5304,9 @@ dependencies = [
 name = "tc-core"
 version = "0.1.0"
 dependencies = [
- "chardetng",
- "encoding_rs",
  "ignore",
  "jiff",
  "regex",
- "ropey",
  "rustix 1.1.6",
  "sysinfo",
  "tc-archive",
@@ -5331,6 +5328,19 @@ dependencies = [
 ]
 
 [[package]]
+name = "tc-edit"
+version = "0.1.0"
+dependencies = [
+ "chardetng",
+ "encoding_rs",
+ "regex",
+ "ropey",
+ "sysinfo",
+ "tc-core",
+ "tempfile",
+]
+
+[[package]]
 name = "tc-gui"
 version = "0.1.0"
 dependencies = [
@@ -5348,6 +5358,7 @@ dependencies = [
  "sentry",
  "tc-core",
  "tc-db",
+ "tc-edit",
  "tc-remote",
  "tempfile",
  "unicode-width",

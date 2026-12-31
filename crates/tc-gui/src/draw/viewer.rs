@@ -4,8 +4,8 @@ use eframe::egui::{
     self, Color32, Response, RichText, Sense, Stroke, TextFormat, TextStyle, Ui, Vec2,
     text::LayoutJob, vec2,
 };
-use tc_core::syntax::{Kind, Level, LineState, Syntax};
-use tc_core::view::{Screen, TAB};
+use tc_edit::syntax::{Kind, Level, LineState, Syntax};
+use tc_edit::view::{Screen, TAB};
 use tc_gui::app::{App, Mode};
 use tc_gui::fmt::{self, Mark, editor_info};
 use tc_gui::{KeyCode, KeyEvent, KeyModifiers};
@@ -135,7 +135,7 @@ fn screen_kinds(
 /// Editor: kinds of line `l` from the column the returned base names, for its rows on screen
 /// (`span` columns from the first one, `start`, whose text is `row`).
 fn editor_kinds(
-    editor: &tc_core::edit::Editor,
+    editor: &tc_edit::edit::Editor,
     syntax: Option<&Syntax>,
     st: &mut LineState,
     (l, start, row): (usize, usize, &str),

@@ -11,10 +11,10 @@ use std::sync::atomic::Ordering;
 
 use regex::Regex;
 use tc_core::cmdline::LineEdit;
-use tc_core::edit::{Editor, Eol, human};
 use tc_core::find::{Hit, MAX_RESULTS};
 use tc_core::panel::{CompareKind, Entry, SortKey};
-use tc_core::syntax::{self, Kind, LineState, Syntax};
+use tc_edit::edit::{Editor, Eol, human};
+use tc_edit::syntax::{self, Kind, LineState, Syntax};
 use tc_remote::Prompt;
 use unicode_width::{UnicodeWidthChar, UnicodeWidthStr};
 
@@ -866,7 +866,7 @@ pub fn highlight(
 #[cfg(test)]
 mod tests {
     use super::{UnicodeWidthStr, elide, fit, fmt_date, highlight, line_kinds, thousands};
-    use tc_core::syntax::{Kind, LineState, detect};
+    use tc_edit::syntax::{Kind, LineState, detect};
 
     #[test]
     fn line_kinds_expand_tabs_and_rows_slice_them() {

@@ -13,12 +13,12 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::thread;
 use tc_core::cmdline::{self, LineEdit};
-use tc_core::edit::human;
 use tc_core::ncdu::treemap::{self, Tile};
 use tc_core::ncdu::{self, Node};
 use tc_core::ops;
 use tc_core::panel::Entry;
 use tc_core::vfs::{self, Remote, Side};
+use tc_edit::edit::human;
 
 type Deletion = (Vec<usize>, Vec<OsString>, Arc<AtomicUsize>);
 

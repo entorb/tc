@@ -17,7 +17,7 @@ use std::time::{Duration, Instant};
 use anyhow::Context;
 use eframe::egui::{self, ViewportCommand};
 use tc_core::panel::Panel;
-use tc_core::view::Viewer;
+use tc_edit::view::Viewer;
 use tc_gui::app::{App, Mode, report};
 
 /// Shortest time between two frames on Windows, where vsync is off: some OpenGL drivers

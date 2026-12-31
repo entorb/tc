@@ -9,8 +9,8 @@ use crate::{KeyCode, KeyEvent};
 use std::path::PathBuf;
 #[cfg(unix)]
 use tc_core::cmdline::LineEdit;
-use tc_core::edit::human;
 use tc_core::props::{self, Change};
+use tc_edit::edit::human;
 
 #[cfg(unix)]
 const MODE: &str = "Mode (octal)";

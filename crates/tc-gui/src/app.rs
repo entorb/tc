@@ -12,10 +12,11 @@ use crate::{KeyCode, KeyEvent, KeyModifiers};
 use regex::Regex;
 use tc_core::archive::{Archive, Format, TempDir};
 use tc_core::cmdline::{self, LineEdit};
-use tc_core::edit::Editor;
 use tc_core::panel::{EntryFilter, Panel, SortKey};
 use tc_core::vfs::Remote;
-use tc_core::{hotlist, ops, view::Viewer};
+use tc_core::{hotlist, ops};
+use tc_edit::edit::Editor;
+use tc_edit::view::Viewer;
 
 mod age;
 mod bookmark_edit;

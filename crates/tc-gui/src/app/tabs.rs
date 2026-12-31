@@ -205,7 +205,7 @@ impl App {
     }
 
     /// The editor, when no prompt or search form takes the mouse.
-    fn mouse_editor(&mut self) -> Option<&mut tc_core::edit::Editor> {
+    fn mouse_editor(&mut self) -> Option<&mut tc_edit::edit::Editor> {
         if self.input.is_some() || self.search_form.is_some() || self.replacing.is_some() {
             return None;
         }

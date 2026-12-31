@@ -10,10 +10,10 @@ use eframe::egui::{
 use egui_extras::{Column, TableRow};
 use std::sync::Arc;
 use tc_core::cmdline::LineEdit;
-use tc_core::edit::human;
 use tc_core::ncdu::treemap::Tile;
 use tc_core::sync::Status;
 use tc_core::top::ProcSort;
+use tc_edit::edit::human;
 use tc_gui::app::Top;
 use tc_gui::app::{App, Mode, Ncdu};
 use tc_gui::fmt::{

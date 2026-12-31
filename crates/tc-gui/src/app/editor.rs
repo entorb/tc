@@ -8,12 +8,10 @@ use std::sync::atomic::{AtomicBool, AtomicU64};
 use std::thread;
 use std::time::{Duration, Instant};
 use tc_core::cmdline::{self, LineEdit};
-use tc_core::edit::{self, Editor, SizeCheck};
 use tc_core::vfs::{self, Side};
-use tc_core::{
-    Error, ops, search,
-    view::{Viewer, parse_offset},
-};
+use tc_core::{Error, ops, search};
+use tc_edit::edit::{self, Editor, SizeCheck};
+use tc_edit::view::{Viewer, parse_offset};
 
 /// Files up to this size are saved and reloaded on the UI thread: no worker, no panel flash.
 const INLINE_BYTES: u64 = 4 << 20;

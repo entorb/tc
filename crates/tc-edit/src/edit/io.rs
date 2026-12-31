@@ -8,7 +8,7 @@ use encoding_rs::{Encoder, EncoderResult, Encoding, UTF_8, UTF_16BE, UTF_16LE};
 use ropey::RopeBuilder;
 
 use super::{Editor, Eol};
-use crate::{Error, Result, io_err};
+use tc_core::{Error, Result, io_err};
 
 const CHUNK: usize = 64 * 1024;
 const BINARY_PROBE: usize = 8 * 1024;
@@ -16,7 +16,7 @@ const BINARY_PROBE: usize = 8 * 1024;
 impl Editor {
     /// Streams the file into a rope; `progress` gets bytes read, `cancel` aborts.
     pub fn open(path: &Path, progress: &AtomicU64, cancel: &AtomicBool) -> Result<Self> {
-        let mut file = crate::ops::open_regular(path).map_err(io_err(path))?;
+        let mut file = tc_core::ops::open_regular(path).map_err(io_err(path))?;
         let mut head = vec![0; CHUNK];
         let n = read_full(&mut file, &mut head).map_err(io_err(path))?;
         head.truncate(n);

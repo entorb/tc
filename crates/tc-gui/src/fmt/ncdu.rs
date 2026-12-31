@@ -5,9 +5,9 @@ use crate::app::Ncdu;
 use std::path::Path;
 use std::sync::atomic::Ordering;
 use std::time::SystemTime;
-use tc_core::edit::human;
 use tc_core::ncdu::treemap::Kind as TileKind;
 use tc_core::ncdu::{self, Node};
+use tc_edit::edit::human;
 
 /// Treemap tile color of a file type, darkened 18% per `shade` step (nested or alternating tiles).
 pub fn kind_rgb(k: TileKind, shade: u8) -> (u8, u8, u8) {

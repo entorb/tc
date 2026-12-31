@@ -4,12 +4,9 @@ version = "0.1.0"
 edition = "2024"
 
 [dependencies]
-chardetng = "1.0.0"
-encoding_rs = "0.8.44"
 ignore = "0.4.34"
 jiff = "1.0.1"
 regex = "1.13.1"
-ropey = { version = "1.6.1", default-features = false, features = ["simd"] }
 sysinfo = { version = "0.40.3", default-features = false, features = ["disk", "network", "system", "user"] }
 tc-archive = { path = "../tc-archive" }
 tempfile = "3.27.0"

@@ -13,7 +13,7 @@ use tc_core::{Error, ops, sync};
 
 use crate::app::widgets::{list_step, step_key};
 use crate::app::{App, FormRow, Mode, form_checked, rows_from_line, rows_to_line};
-use tc_core::edit::human;
+use tc_edit::edit::human;
 
 pub(in crate::app) const S_NODATE: &str = "Ignore date";
 pub(in crate::app) const S_DELETE: &str = "Mirror";
