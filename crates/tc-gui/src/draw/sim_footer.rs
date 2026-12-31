@@ -384,3 +384,104 @@ fn modifier_footer_buttons_click_through_on_key() {
         "modifier click was blocked by footer_active"
     );
 }
+
+fn find_text_center(out: &egui::FullOutput, label: &str) -> Option<egui::Pos2> {
+    out.shapes.iter().find_map(|c| match &c.shape {
+        egui::Shape::Text(t)
+            if t.galley.text() == label
+                && SCREEN.contains_rect(t.visual_bounding_rect())
+                && c.clip_rect.contains_rect(t.visual_bounding_rect()) =>
+        {
+            Some(t.galley.rect.translate(t.pos.to_vec2()).center())
+        }
+        _ => None,
+    })
+}
+
+#[test]
+fn modifier_bar_vertical_wheel_scrolls_horizontally() {
+    let tmp = tempfile::tempdir().unwrap();
+    let open = || Panel::open(tmp.path()).unwrap();
+    let mut app = App::new(open(), open());
+    let (ctx, mut look) = (egui::Context::default(), Look::default());
+    setup_fonts(&ctx);
+    let m = ctrl();
+
+    let first = draw_frame(
+        &ctx,
+        &mut app,
+        &mut look,
+        SCREEN,
+        vec![Event::ModifiersChanged(m)],
+    );
+    assert!(painted_texts(&first, SCREEN).contains("C-F3 Sort name"));
+    assert!(!painted_texts(&first, SCREEN).contains("Ctrl+P Processes"));
+    let x_before = find_text_center(&first, "C-F3 Sort name").unwrap().x;
+
+    let pos = egui::pos2(SCREEN.center().x, SCREEN.bottom() - 12.0);
+    let wheel = Event::MouseWheel {
+        unit: egui::MouseWheelUnit::Line,
+        delta: egui::vec2(0.0, -1.0),
+        phase: egui::TouchPhase::Move,
+        source: egui::MouseWheelSource::Unknown,
+        modifiers: m,
+    };
+    let mut last = draw_frame(
+        &ctx,
+        &mut app,
+        &mut look,
+        SCREEN,
+        vec![Event::ModifiersChanged(m)],
+    );
+    for _ in 0..25 {
+        last = draw_frame(
+            &ctx,
+            &mut app,
+            &mut look,
+            SCREEN,
+            vec![
+                Event::ModifiersChanged(m),
+                Event::PointerMoved(pos),
+                wheel.clone(),
+            ],
+        );
+    }
+    for _ in 0..4 {
+        last = draw_frame(
+            &ctx,
+            &mut app,
+            &mut look,
+            SCREEN,
+            vec![Event::ModifiersChanged(m)],
+        );
+    }
+    let x_after = find_text_center(&last, "C-F3 Sort name").map_or(f32::NEG_INFINITY, |p| p.x);
+    assert!(
+        x_after < x_before - 10.0,
+        "bar did not scroll on vertical wheel: {x_before} -> {x_after}"
+    );
+    assert!(
+        painted_texts(&last, SCREEN).contains("Ctrl+P Processes"),
+        "rightmost Ctrl button not reachable by vertical wheel"
+    );
+
+    draw_frame(
+        &ctx,
+        &mut app,
+        &mut look,
+        SCREEN,
+        vec![Event::ModifiersChanged(alt())],
+    );
+    let back = draw_frame(
+        &ctx,
+        &mut app,
+        &mut look,
+        SCREEN,
+        vec![Event::ModifiersChanged(m)],
+    );
+    let x_reset = find_text_center(&back, "C-F3 Sort name").unwrap().x;
+    assert!(
+        (x_reset - x_before).abs() < 0.5,
+        "bar switch did not reset scroll: {x_before} -> {x_reset}"
+    );
+}

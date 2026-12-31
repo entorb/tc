@@ -176,14 +176,59 @@ pub(super) fn footer(ui: &mut Ui, app: &mut App) {
     if bar == ModBar::Normal {
         footer_buttons(&mut row, app, items, help, false);
     } else {
-        // AlwaysHidden: a visible horizontal bar shrinks the inner rect and clips button bottoms
-        // (and animates on change). Wheel / touchpad still scrolls; outer `row` reserves `row_h`.
-        ScrollArea::horizontal()
+        // egui routes Ctrl+wheel to zoom and vertical wheel away from horizontal bars, so apply
+        // raw wheel deltas ourselves. Offset resets per bar; `AlwaysHidden` reserves `row_h`.
+        let state_id = ui.scope_id().with("mod_footer_scroll");
+        let (prev_bar, prev_x, prev_max_x) = ui
+            .ctx()
+            .data(|d| d.get_temp(state_id))
+            .unwrap_or((bar, 0.0, 0.0));
+        let same = prev_bar == bar;
+        let base_x = if same { prev_x } else { 0.0 };
+        let wheel = if same { mod_bar_wheel(&row, rect) } else { 0.0 };
+        let max_x = if same { prev_max_x } else { 0.0 };
+        let offset_x = (base_x - wheel).clamp(0.0, max_x);
+        let out = ScrollArea::horizontal()
             .scroll_bar_visibility(egui::scroll_area::ScrollBarVisibility::AlwaysHidden)
+            .scroll_source(egui::scroll_area::ScrollSource {
+                scroll_bar: false,
+                mouse_wheel: false,
+                ..Default::default()
+            })
+            .horizontal_scroll_offset(offset_x)
             .show(&mut row, |ui| {
                 footer_buttons(ui, app, items, help, true);
             });
+        let max_x = (out.content_size.x - out.inner_rect.width()).max(0.0);
+        let clamped = out.state.clamped_offset().x.clamp(0.0, max_x);
+        ui.ctx()
+            .data_mut(|d| d.insert_temp(state_id, (bar, clamped, max_x)));
     }
+}
+
+fn mod_bar_wheel(ui: &Ui, rect: egui::Rect) -> f32 {
+    let hovered = ui.input(|i| i.pointer.hover_pos().is_some_and(|p| rect.contains(p)));
+    if !hovered {
+        return 0.0;
+    }
+    let line_speed = ui.ctx().options(|o| o.input_options.line_scroll_speed);
+    let page = ui.input(|i| i.viewport_rect().height());
+    ui.input(|i| {
+        i.events
+            .iter()
+            .map(|ev| match ev {
+                egui::Event::MouseWheel { unit, delta, .. } => {
+                    let scale = match unit {
+                        egui::MouseWheelUnit::Point => 1.0,
+                        egui::MouseWheelUnit::Line => line_speed,
+                        egui::MouseWheelUnit::Page => page,
+                    };
+                    scale * (delta.x + delta.y)
+                }
+                _ => 0.0,
+            })
+            .sum()
+    })
 }
 
 fn footer_buttons(ui: &mut Ui, app: &mut App, items: &Footer, help: &str, mod_bar: bool) {
