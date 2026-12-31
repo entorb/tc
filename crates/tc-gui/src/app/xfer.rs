@@ -1064,6 +1064,10 @@ mod tests {
         let left = tempfile::tempdir().unwrap();
         let base = tempfile::tempdir().unwrap();
         let dest_space = base.path().join("dest ");
+        // Windows strips trailing spaces in non-verbatim paths (CreateDirectoryW and
+        // GetFullPathNameW via std::path::absolute): a \\?\ path reaches NTFS unchanged.
+        #[cfg(windows)]
+        let dest_space = std::path::PathBuf::from(format!(r"\\?\{}", dest_space.display()));
         std::fs::create_dir(&dest_space).unwrap();
         for f in ["a.txt", "b.txt"] {
             std::fs::write(left.path().join(f), f.as_bytes()).unwrap();

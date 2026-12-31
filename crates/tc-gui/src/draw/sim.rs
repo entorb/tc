@@ -295,6 +295,10 @@ fn path_edit_takes_typed_text() {
     assert!(matches!(&app.mode, Mode::PathEdit(l) if l.text == "sub"));
     run(&mut app, vec![press(Key::Enter, Modifiers::NONE)]);
     assert!(matches!(app.mode, Mode::Normal));
+    // slow listings apply only once their worker finishes (see `path_edit.rs` tests)
+    while app.panels[0].loading().is_some() {
+        app.tick();
+    }
     assert_eq!(app.panels[0].path(), tmp.path().join("sub"));
 }
 

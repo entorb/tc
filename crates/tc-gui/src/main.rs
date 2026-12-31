@@ -81,7 +81,11 @@ fn path_with_dirs(
 ) -> std::ffi::OsString {
     const DEFAULT: &str = "/usr/bin:/bin:/usr/sbin:/sbin";
     let current = path.unwrap_or_else(|| std::ffi::OsStr::new(DEFAULT));
-    let mut dirs: Vec<std::path::PathBuf> = std::env::split_paths(current).collect();
+    // DEFAULT is macOS colon-separated: tests also call this on Windows (where PATH splits on `;`)
+    let mut dirs: Vec<std::path::PathBuf> = match path {
+        Some(_) => std::env::split_paths(current).collect(),
+        None => DEFAULT.split(':').map(std::path::PathBuf::from).collect(),
+    };
     for dir in extra {
         if dir.is_dir() && !dirs.contains(dir) {
             dirs.push(dir.clone());
