@@ -5360,6 +5360,7 @@ dependencies = [
  "tc-db",
  "tc-edit",
  "tc-remote",
+ "tc-rename",
  "tc-top",
  "tempfile",
  "unicode-width",
@@ -5376,11 +5377,22 @@ dependencies = [
  "rustls",
  "suppaftp",
  "tc-core",
+ "tc-rename",
  "tc-top",
  "tempfile",
  "tokio",
  "ureq",
  "webpki-roots",
+]
+
+[[package]]
+name = "tc-rename"
+version = "0.1.0"
+dependencies = [
+ "jiff",
+ "regex",
+ "tc-core",
+ "tempfile",
 ]
 
 [[package]]

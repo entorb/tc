@@ -621,7 +621,8 @@ mod tests {
     #[test]
     #[ignore = "needs a server"]
     fn live_rename_swap_refuse_undo() {
-        use tc_core::{ops::Progress, rename, vfs::Side};
+        use tc_core::{ops::Progress, vfs::Side};
+        use tc_rename as rename;
         for l in live("rename") {
             let tmp = tempfile::tempdir().unwrap();
             let src = tmp.path().join("s");

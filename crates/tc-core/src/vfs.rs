@@ -173,7 +173,8 @@ impl Side {
         }
     }
 
-    pub(crate) fn rename(&self, from: &Path, to: &Path) -> Result<()> {
+    /// Rename `from` to `to`, replacing an existing target.
+    pub fn rename(&self, from: &Path, to: &Path) -> Result<()> {
         match self {
             Side::Remote(r) => r.rename(&rpath(from), &rpath(to)),
             Side::Local => ops::rename_over(from, to).map_err(io_err(from)),

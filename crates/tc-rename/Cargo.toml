@@ -1,0 +1,16 @@
+[package]
+name = "tc-rename"
+version = "0.1.0"
+edition = "2024"
+
+[dependencies]
+jiff = "1.0.1"
+regex = "1.13.1"
+tc-core = { version = "0.1.0", path = "../tc-core" }
+
+[dev-dependencies]
+tc-core = { version = "0.1.0", path = "../tc-core", features = ["mem"] }
+tempfile = "3.27.0"
+
+[lints]
+workspace = true

@@ -9,8 +9,9 @@ use std::ffi::OsString;
 use std::path::PathBuf;
 use std::sync::atomic::Ordering;
 use tc_core::cmdline::LineEdit;
+use tc_core::ops;
 use tc_core::vfs::Side;
-use tc_core::{ops, rename};
+use tc_rename as rename;
 
 // Multi-rename form row labels.
 pub(in crate::app) const R_NAME: &str = "Name mask";

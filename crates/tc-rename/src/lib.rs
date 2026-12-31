@@ -10,9 +10,9 @@ use std::time::SystemTime;
 use jiff::ZonedDateTime;
 use regex::{Regex, RegexBuilder};
 
-use crate::ops::Progress;
-use crate::vfs::Side;
-use crate::{Error, Result};
+use tc_core::ops::Progress;
+use tc_core::vfs::Side;
+use tc_core::{Error, Result};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum Case {
@@ -653,7 +653,7 @@ mod tests {
     use std::time::{Duration, UNIX_EPOCH};
 
     use super::{Case, Find, Progress, Side, Spec, apply, plan, range, undo};
-    use crate::vfs::mem::Mem;
+    use tc_core::vfs::mem::Mem;
 
     #[test]
     fn explicit_checks_names() {

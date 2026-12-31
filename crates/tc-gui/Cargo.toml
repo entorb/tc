@@ -20,6 +20,7 @@ sentry = { version = "0.49.6", default-features = false, features = ["backtrace"
 tc-core = { version = "0.1.0", path = "../tc-core" }
 tc-db = { version = "0.1.0", path = "../tc-db" }
 tc-remote = { version = "0.1.0", path = "../tc-remote" }
+tc-rename = { version = "0.1.0", path = "../tc-rename" }
 tc-edit = { version = "0.1.0", path = "../tc-edit" }
 tc-top = { version = "0.1.0", path = "../tc-top" }
 tempfile = "3.27.0"
