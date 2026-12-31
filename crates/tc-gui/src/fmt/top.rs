@@ -3,8 +3,8 @@
 use super::{fit, thousands};
 use crate::app::Top;
 use tc_core::cmdline::LineEdit;
-use tc_core::top::{Criteria, History, Point, Proc, ProcSort};
 use tc_edit::edit::human;
+use tc_top::{Criteria, History, Point, Proc, ProcSort};
 
 /// Process monitor title: source, sort and filter.
 pub fn top_title(p: &Top) -> String {
@@ -276,7 +276,7 @@ pub fn top_confirm(pid: u32, name: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::{History, PROC_COLS, proc_col_key, rate_chart};
-    use tc_core::top::Snapshot;
+    use tc_top::Snapshot;
 
     /// Every column title maps to its sort key, the user column to none.
     #[test]

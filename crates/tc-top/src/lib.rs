@@ -12,9 +12,9 @@ use sysinfo::{
     UpdateKind, Users,
 };
 
-use crate::search;
-use crate::vfs::Remote;
-use crate::{Error, Result};
+use tc_core::search;
+use tc_core::vfs::Remote;
+use tc_core::{Error, Result};
 
 /// Default time between snapshots; CPU % is the average over it.
 pub const INTERVAL: Duration = Duration::from_secs(2);

@@ -19,4 +19,5 @@ webpki-roots = "1.0.12"
 workspace = true
 
 [dev-dependencies]
+tc-top = { version = "0.1.0", path = "../tc-top" }
 tempfile = "3.27.0"

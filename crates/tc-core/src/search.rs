@@ -26,7 +26,7 @@ pub fn mask_match(masks: &str, name: &str) -> bool {
 
 /// Whole-text glob match of `n` against `p` (`*` any run, `?` one char); both already case-folded.
 // iterative: on a mismatch only the last `*` takes one more char, so O(p * n), not exponential
-pub(crate) fn glob(p: &[char], n: &[char]) -> bool {
+pub fn glob(p: &[char], n: &[char]) -> bool {
     let (mut pi, mut ni) = (0, 0);
     let mut star: Option<(usize, usize)> = None;
     while ni < n.len() {

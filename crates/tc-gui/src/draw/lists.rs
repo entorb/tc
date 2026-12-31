@@ -12,7 +12,6 @@ use std::sync::Arc;
 use tc_core::cmdline::LineEdit;
 use tc_core::ncdu::treemap::Tile;
 use tc_core::sync::Status;
-use tc_core::top::ProcSort;
 use tc_edit::edit::human;
 use tc_gui::app::Top;
 use tc_gui::app::{App, Mode, Ncdu};
@@ -22,6 +21,7 @@ use tc_gui::fmt::{
 };
 use tc_gui::fmt::{top_charts, top_core_charts, top_footer, top_header, top_prompt, top_title};
 use tc_gui::{KeyCode, KeyEvent, KeyModifiers};
+use tc_top::ProcSort;
 pub(super) fn draw_found(ui: &mut Ui, app: &mut App) {
     let Mode::Found(f) = &mut app.mode else {
         return;
@@ -534,7 +534,7 @@ fn top_chart_strip(ui: &mut Ui, p: &Top) -> Option<KeyCode> {
 }
 
 /// The first `n` cells of a process row.
-fn proc_cells(row: &mut TableRow, q: &tc_core::top::Proc, n: usize) {
+fn proc_cells(row: &mut TableRow, q: &tc_top::Proc, n: usize) {
     row.col(|ui| right(ui, q.pid.to_string()));
     row.col(|ui| left(ui, q.user.as_str()));
     row.col(|ui| right(ui, format!("{:.1}", q.cpu)));

@@ -7,8 +7,8 @@ use std::sync::Arc;
 use std::thread;
 use std::time::{Duration, Instant};
 use tc_core::cmdline::LineEdit;
-use tc_core::top::{self, Criteria, History, Proc, ProcSort, Sampler, Snapshot};
 use tc_core::vfs::Remote;
+use tc_top::{self as top, Criteria, History, Proc, ProcSort, Sampler, Snapshot};
 
 const F_TEXT: &str = "Find (id, command, name)";
 const F_MEM: &str = "Min MEM (MB)";
@@ -374,7 +374,7 @@ mod tests {
 
     use crate::{KeyCode, KeyModifiers};
 
-    use tc_core::top::ProcSort;
+    use tc_top::ProcSort;
 
     use crate::app::tests::{key, settle, two_panels, type_keys, with};
 

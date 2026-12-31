@@ -5360,6 +5360,7 @@ dependencies = [
  "tc-db",
  "tc-edit",
  "tc-remote",
+ "tc-top",
  "tempfile",
  "unicode-width",
  "winresource",
@@ -5375,10 +5376,19 @@ dependencies = [
  "rustls",
  "suppaftp",
  "tc-core",
+ "tc-top",
  "tempfile",
  "tokio",
  "ureq",
  "webpki-roots",
+]
+
+[[package]]
+name = "tc-top"
+version = "0.1.0"
+dependencies = [
+ "sysinfo",
+ "tc-core",
 ]
 
 [[package]]

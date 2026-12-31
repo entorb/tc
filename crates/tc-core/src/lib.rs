@@ -18,7 +18,6 @@ pub mod rename;
 pub mod search;
 pub mod settings;
 pub mod sync;
-pub mod top;
 pub mod vfs;
 
 #[derive(Debug, thiserror::Error)]

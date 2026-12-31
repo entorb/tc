@@ -1,0 +1,11 @@
+[package]
+name = "tc-top"
+version = "0.1.0"
+edition = "2024"
+
+[dependencies]
+sysinfo = { version = "0.40.3", default-features = false, features = ["disk", "network", "system", "user"] }
+tc-core = { version = "0.1.0", path = "../tc-core" }
+
+[lints]
+workspace = true

@@ -660,7 +660,7 @@ mod tests {
     #[test]
     #[ignore = "needs a server"]
     fn live_top_sample_and_kill() {
-        use tc_core::top;
+        use tc_top as top;
         for l in live("top") {
             let sampler = top::sample(Some(l.r.clone()), top::INTERVAL);
             let snap = sampler.rx.recv().unwrap();

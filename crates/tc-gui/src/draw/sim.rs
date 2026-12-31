@@ -237,7 +237,7 @@ fn top_header_click_sorts() {
     run(&mut app, vec![Event::PointerMoved(p)]);
     run(&mut app, vec![button(true)]);
     run(&mut app, vec![button(false)]);
-    assert!(matches!(&app.mode, Mode::Top(t) if t.sort == tc_core::top::ProcSort::Mem));
+    assert!(matches!(&app.mode, Mode::Top(t) if t.sort == tc_top::ProcSort::Mem));
 }
 
 #[test]
