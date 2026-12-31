@@ -10,11 +10,20 @@ use std::io::{BufReader, Read, Seek, SeekFrom};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 
-use super::{Archive, Codec, Counting, Item, ItemSource, decode, err, extract_tar_into, tar_item};
+use super::{
+    Archive, Codec, Counting, Item, ItemSource, check_list_budget, decode, err, extract_tar_into,
+    tar_item,
+};
 use crate::{Error, Result, io_err};
 
 const AR_MAGIC: &[u8; 8] = b"!<arch>\n";
 const MAX_LONG_NAMES: u64 = 16 * 1024 * 1024;
+/// One ar member name ceiling (BSD `#1/` or GNU long-name entry) before allocating.
+const MAX_AR_NAME: u64 = 64 * 1024;
+/// Outer ar member count and aggregate name bytes budget (a deb has only a few members).
+const MAX_AR_MEMBERS: usize = 4096;
+/// Raw tar records per stream, far below `CONTROL_INDEX_BASE` so item namespaces never meet.
+const MAX_TAR_RECORDS: usize = 2_000_000;
 /// Index base for control.tar items so Item.index stays unique across both tar streams.
 const CONTROL_INDEX_BASE: usize = 1 << 30;
 
@@ -39,6 +48,9 @@ fn long_name_at(table: &[u8], off: u64) -> Result<Vec<u8>> {
     if slice.last() == Some(&b'/') {
         slice = &slice[..slice.len() - 1];
     }
+    if slice.len() as u64 > MAX_AR_NAME {
+        return Err(err("ar long name too long"));
+    }
     Ok(slice.to_vec())
 }
 
@@ -60,6 +72,7 @@ fn ar_members(file: &File) -> Result<Vec<ArMember>> {
     let mut pos = 8u64;
     let mut long_names: Vec<u8> = Vec::new();
     let mut out = Vec::new();
+    let mut name_bytes = 0usize;
     while pos.checked_add(60).is_some_and(|end| end <= file_len) {
         f.seek(SeekFrom::Start(pos)).map_err(io_err("deb"))?;
         let mut hdr = [0u8; 60];
@@ -91,6 +104,10 @@ fn ar_members(file: &File) -> Result<Vec<ArMember>> {
         if id_trim != b"/" {
             let (name, m_off, m_size) =
                 member_name_and_data(id_trim, size, data_off, f, &long_names)?;
+            name_bytes += name.len();
+            if out.len() >= MAX_AR_MEMBERS || name_bytes as u64 > MAX_LONG_NAMES {
+                return Err(err("ar member metadata exceeds budget"));
+            }
             out.push(ArMember {
                 name,
                 data_off: m_off,
@@ -111,10 +128,11 @@ fn member_name_and_data(
 ) -> Result<(Vec<u8>, u64, u64)> {
     if let Some(rest) = id.strip_prefix(b"#1/") {
         let nlen = parse_dec(rest).ok_or_else(|| err("bad BSD ar extended name size"))?;
-        if nlen > size {
-            return Err(err("BSD ar extended name larger than member"));
+        if nlen > size || nlen > MAX_AR_NAME {
+            return Err(err("BSD ar extended name size out of range"));
         }
-        let mut name = vec![0u8; nlen as usize];
+        let n = usize::try_from(nlen).map_err(|_| err("BSD ar extended name size out of range"))?;
+        let mut name = vec![0u8; n];
         f.seek(SeekFrom::Start(data_off)).map_err(io_err("deb"))?;
         f.read_exact(&mut name)
             .map_err(|e| err(format!("ar name: {e}")))?;
@@ -193,10 +211,14 @@ fn list_tar_stream(
     cancel: &AtomicBool,
 ) -> Result<Vec<Item>> {
     let mut items = Vec::new();
+    let mut name_bytes = 0usize;
     let mut tar = tar::Archive::new(stream);
     for (index, e) in tar.entries().map_err(err)?.enumerate() {
         if cancel.load(Ordering::Relaxed) {
             return Err(Error::Cancelled);
+        }
+        if index >= MAX_TAR_RECORDS {
+            return Err(err("deb tar stream exceeds entry budget"));
         }
         let e = e.map_err(err)?;
         let it = tar_item(
@@ -207,7 +229,11 @@ fn list_tar_stream(
             src,
             prefix,
         );
-        items.extend(it);
+        if let Some(it) = it {
+            name_bytes += it.path.len();
+            check_list_budget(items.len(), name_bytes)?;
+            items.push(it);
+        }
     }
     Ok(items)
 }
@@ -462,6 +488,13 @@ mod tests {
                     .map(|e| e.name.to_string_lossy().into_owned())
                     .collect();
                 assert!(debian.contains(&"control".into()) && debian.contains(&"md5sums".into()));
+                // Distinct indexes across both tars (both start at raw ordinal 0).
+                let mut idxs: Vec<usize> = a.items.iter().map(|i| i.index).collect();
+                idxs.sort_unstable();
+                idxs.dedup();
+                assert_eq!(idxs.len(), a.items.len(), "item indexes collide");
+                assert!(a.items.iter().any(|i| i.index == 0));
+                assert!(a.items.iter().any(|i| i.index == super::CONTROL_INDEX_BASE));
 
                 // control view works and routes only to control stream even if data stream corrupted in place
                 let (doff, dsize) = build_deb(&tmp.path().join("other.deb"), bsd, dc);
@@ -524,5 +557,42 @@ mod tests {
             !dest2.join("usr").exists(),
             "unpack wrote before precheck refused"
         );
+    }
+
+    #[test]
+    fn bsd_name_ceiling_and_ar_member_budget_bound_allocations() {
+        use super::MAX_AR_MEMBERS;
+        let tmp = tempfile::tempdir().unwrap();
+
+        // Sparse member claiming a 1 GiB BSD extended name (`nlen <= size` passes, name too long).
+        let p = tmp.path().join("sparse-name.deb");
+        let nlen: u64 = 1 << 30;
+        let size = nlen + 16;
+        let mut hdr = [b' '; 60];
+        let id = format!("#1/{nlen}");
+        hdr[..id.len()].copy_from_slice(id.as_bytes());
+        for r in [16..28, 28..34, 34..40, 40..48] {
+            hdr[r].fill(b'0');
+        }
+        let ss = format!("{size:<10}");
+        hdr[48..58].copy_from_slice(ss.as_bytes());
+        hdr[58] = b'`';
+        hdr[59] = b'\n';
+        {
+            let mut out = b"!<arch>\n".to_vec();
+            out.extend_from_slice(&hdr);
+            fs::write(&p, &out).unwrap();
+            let f = fs::OpenOptions::new().write(true).open(&p).unwrap();
+            f.set_len(8 + 60 + size).unwrap();
+        }
+        assert!(ar_members(&File::open(&p).unwrap()).is_err());
+
+        // Many empty members hit the ar member-count budget.
+        let mut ar = b"!<arch>\n".to_vec();
+        for i in 0..=MAX_AR_MEMBERS {
+            push_ar_raw(&mut ar, &format!("m{i}"), b"");
+        }
+        fs::write(&p, &ar).unwrap();
+        assert!(ar_members(&File::open(&p).unwrap()).is_err());
     }
 }

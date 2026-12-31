@@ -9,12 +9,15 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 
 use super::{
-    Archive, Codec, Counting, Item, ItemSource, decode, err, sanitize, unix_time, write_file,
+    Archive, Codec, Counting, Item, ItemSource, check_list_budget, decode, err, sanitize,
+    unix_time, write_file,
 };
 use crate::{Error, Result, io_err};
 
 const CPIO_HDR_LEN: usize = 110;
 const MAX_CPIO_NAME: u64 = 1024 * 1024;
+/// Raw cpio records cap so ordinal `index` stays bounded even for skipped special files.
+const MAX_CPIO_RECORDS: usize = 2_000_000;
 
 fn be_u32(b: &[u8]) -> u32 {
     u32::from_be_bytes([b[0], b[1], b[2], b[3]])
@@ -119,18 +122,26 @@ impl CpioEntry {
 /// Iterator-style `newc`/`crc` reader; `next_entry` skips any unread bytes of the previous entry.
 struct CpioReader<'a> {
     inner: Box<dyn Read + 'a>,
+    cancel: &'a AtomicBool,
     remaining: u64,
     pad: u64,
     done: bool,
+    crc: bool,
+    csum_want: u32,
+    csum_got: u32,
 }
 
 impl<'a> CpioReader<'a> {
-    fn new(inner: Box<dyn Read + 'a>) -> Self {
+    fn new(inner: Box<dyn Read + 'a>, cancel: &'a AtomicBool) -> Self {
         Self {
             inner,
+            cancel,
             remaining: 0,
             pad: 0,
             done: false,
+            crc: false,
+            csum_want: 0,
+            csum_got: 0,
         }
     }
 
@@ -138,6 +149,23 @@ impl<'a> CpioReader<'a> {
         let copied = io::copy(&mut (&mut self.inner).take(n), &mut io::sink()).map_err(err)?;
         if copied != n {
             return Err(err("truncated cpio entry data"));
+        }
+        Ok(())
+    }
+
+    /// Cancellable bounded drain of unread data of the previous entry (never treats early EOF as end).
+    fn drain_remaining(&mut self) -> Result<()> {
+        let mut buf = [0u8; 64 * 1024];
+        while self.remaining > 0 {
+            if self.cancel.load(Ordering::Relaxed) {
+                return Err(Error::Cancelled);
+            }
+            let want = (buf.len() as u64).min(self.remaining) as usize;
+            let n = self.inner.read(&mut buf[..want]).map_err(err)?;
+            if n == 0 {
+                return Err(err("truncated cpio entry data"));
+            }
+            self.remaining -= n as u64;
         }
         Ok(())
     }
@@ -166,7 +194,8 @@ impl<'a> CpioReader<'a> {
         if self.done {
             return Ok(None);
         }
-        self.skip_bytes(self.remaining + self.pad)?;
+        self.drain_remaining()?;
+        self.skip_bytes(self.pad)?;
         self.remaining = 0;
         self.pad = 0;
         let Some(hdr) = self.read_hdr()? else {
@@ -185,6 +214,9 @@ impl<'a> CpioReader<'a> {
         let mtime = field(5)?;
         let size = field(6)?;
         let namesize = field(11)?;
+        self.crc = &hdr[0..6] == b"070702";
+        self.csum_want = field(12)? as u32;
+        self.csum_got = 0;
         if !(2..=MAX_CPIO_NAME).contains(&namesize) {
             return Err(err("cpio entry name size out of range"));
         }
@@ -214,6 +246,7 @@ impl<'a> CpioReader<'a> {
 }
 
 /// Reads only the current entry's data bytes (`Ok(0)` at its end); `next_entry` drains the rest.
+/// Early EOF or a `070702` checksum mismatch fails so `write_file` never publishes a bad target.
 impl Read for CpioReader<'_> {
     fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
         if self.remaining == 0 || buf.is_empty() {
@@ -221,7 +254,24 @@ impl Read for CpioReader<'_> {
         }
         let want = (buf.len() as u64).min(self.remaining) as usize;
         let n = self.inner.read(&mut buf[..want])?;
+        if n == 0 {
+            return Err(io::Error::new(
+                io::ErrorKind::UnexpectedEof,
+                "truncated cpio entry data",
+            ));
+        }
         self.remaining -= n as u64;
+        if self.crc {
+            self.csum_got = buf[..n]
+                .iter()
+                .fold(self.csum_got, |acc, &b| acc.wrapping_add(u32::from(b)));
+            if self.remaining == 0 && self.csum_got != self.csum_want {
+                return Err(io::Error::new(
+                    io::ErrorKind::InvalidData,
+                    "cpio data checksum mismatch",
+                ));
+            }
+        }
         Ok(n)
     }
 }
@@ -254,14 +304,20 @@ fn entry_item(e: &CpioEntry, index: usize) -> Option<Item> {
 
 pub(super) fn list(a: &Archive, progress: &AtomicU64, cancel: &AtomicBool) -> Result<Vec<Item>> {
     let stream = payload_reader(&a.file, progress)?;
-    let mut cpio = CpioReader::new(stream);
+    let mut cpio = CpioReader::new(stream, cancel);
     let mut items = Vec::new();
+    let mut name_bytes = 0usize;
     let mut index = 0usize;
     while let Some(e) = cpio.next_entry()? {
         if cancel.load(Ordering::Relaxed) {
             return Err(Error::Cancelled);
         }
+        if index >= MAX_CPIO_RECORDS {
+            return Err(err("rpm cpio stream exceeds entry budget"));
+        }
         if let Some(it) = entry_item(&e, index) {
+            name_bytes += it.path.len();
+            check_list_budget(items.len(), name_bytes)?;
             items.push(it);
         }
         index += 1;
@@ -281,7 +337,7 @@ pub(super) fn extract(
     }
     let sink = AtomicU64::new(0);
     let stream = payload_reader(&a.file, &sink)?;
-    let mut cpio = CpioReader::new(stream);
+    let mut cpio = CpioReader::new(stream, cancel);
     let mut left = files.len();
     let mut index = 0usize;
     while left > 0 {
@@ -324,7 +380,11 @@ mod tests {
             0,
             0,
             (name.len() + 1) as u32,
-            0,
+            if magic == b"070702" {
+                data.iter().fold(0u32, |a, &b| a.wrapping_add(u32::from(b)))
+            } else {
+                0
+            },
         ];
         let mut out = Vec::new();
         out.extend_from_slice(magic);
@@ -544,5 +604,130 @@ mod tests {
         out.extend_from_slice(b"NOT_A_KNOWN_CODEC");
         fs::write(&p, &out).unwrap();
         assert!(Archive::open(&p, &AtomicU64::new(0), &AtomicBool::new(false)).is_err());
+    }
+
+    #[test]
+    fn rpm_truncated_requested_entry_fails_without_publishing_target() {
+        let tmp = tempfile::tempdir().unwrap();
+        let p = tmp.path().join("trunc.rpm");
+        let poff = build_rpm(&p, &cpio_payload(b"070701"), Codec::None);
+        let a = Archive::open(&p, &AtomicU64::new(0), &AtomicBool::new(false)).unwrap();
+        let all = fs::read(&p).unwrap();
+        let rel = all[poff as usize..]
+            .windows(5)
+            .position(|w| w == b"abcde")
+            .expect("payload marker in uncompressed rpm");
+        let data_pos = poff as usize + rel;
+        // Cut the file 2 bytes into the 5-byte entry: remaining > 0 but underlying read hits EOF.
+        fs::OpenOptions::new()
+            .write(true)
+            .open(&p)
+            .unwrap()
+            .set_len((data_pos + 2) as u64)
+            .unwrap();
+
+        let dest = tmp.path().join("out").join("file.txt");
+        assert!(
+            a.extract(
+                "usr/share/file.txt",
+                &dest,
+                u64::MAX,
+                &AtomicU64::new(0),
+                &AtomicBool::new(false),
+            )
+            .is_err()
+        );
+        assert!(!dest.exists(), "short target was published");
+        assert!(
+            a.extract_temp(
+                "usr/share/file.txt",
+                u64::MAX,
+                &AtomicU64::new(0),
+                &AtomicBool::new(false)
+            )
+            .is_err()
+        );
+    }
+
+    #[test]
+    fn rpm_070702_checksum_enforced_before_publish_and_skipped_entries_tolerated() {
+        let tmp = tempfile::tempdir().unwrap();
+        for magic in [*b"070702", *b"070701"] {
+            let mut raw = cpio_payload(&magic);
+            let pos = raw.windows(5).position(|w| w == b"abcde").unwrap();
+            raw[pos + 2] = b'X'; // one changed data byte, header checksum untouched
+            let p = tmp.path().join("crc.rpm");
+            build_rpm(&p, &raw, Codec::None);
+            let a = Archive::open(&p, &AtomicU64::new(0), &AtomicBool::new(false)).unwrap();
+
+            let res = a.extract_temp(
+                "usr/share/file.txt",
+                u64::MAX,
+                &AtomicU64::new(0),
+                &AtomicBool::new(false),
+            );
+            if magic == *b"070702" {
+                assert!(res.is_err(), "070702 checksum mismatch must fail");
+                // An unrequested corrupt predecessor does not block later clean entries.
+                let (_t, f) = a
+                    .extract_temp(
+                        "usr/tool",
+                        u64::MAX,
+                        &AtomicU64::new(0),
+                        &AtomicBool::new(false),
+                    )
+                    .unwrap();
+                assert_eq!(fs::read(f).unwrap(), b"#!/bin/true\n");
+            } else {
+                let (_t, f) = res.unwrap();
+                assert_eq!(fs::read(f).unwrap(), b"abXde");
+            }
+        }
+    }
+
+    #[test]
+    fn rpm_drain_checks_cancellation_between_bounded_reads() {
+        use super::CpioReader;
+        use crate::Error;
+        use std::cell::Cell;
+        use std::io::Cursor;
+        use std::sync::atomic::Ordering;
+
+        struct TripAfter<'a> {
+            inner: Cursor<Vec<u8>>,
+            limit: u64,
+            cancel: &'a AtomicBool,
+            total: &'a Cell<usize>,
+        }
+        impl std::io::Read for TripAfter<'_> {
+            fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+                let n = self.inner.read(buf)?;
+                self.total.set(self.total.get() + n);
+                if self.total.get() as u64 >= self.limit {
+                    self.cancel.store(true, Ordering::Relaxed);
+                }
+                Ok(n)
+            }
+        }
+
+        let mut payload = cpio_rec(b"070701", 0o100644, 1, b"big", &vec![0x5au8; 1024 * 1024]);
+        payload.extend_from_slice(&cpio_rec(b"070701", 0, 1, b"TRAILER!!!", b""));
+        let cancel = AtomicBool::new(false);
+        let total = Cell::new(0usize);
+        let inner = TripAfter {
+            inner: Cursor::new(payload),
+            limit: 4096,
+            cancel: &cancel,
+            total: &total,
+        };
+        let mut cpio = CpioReader::new(Box::new(inner), &cancel);
+        let first = cpio.next_entry().unwrap().unwrap();
+        assert_eq!(first.name, b"big");
+        assert!(matches!(cpio.next_entry(), Err(Error::Cancelled)));
+        assert!(
+            total.get() < 256 * 1024,
+            "cancel did not stop drain promptly: {} bytes read",
+            total.get()
+        );
     }
 }

@@ -208,6 +208,12 @@ struct State {
     fatal: Option<Error>,
     written_delta: u64,
     completed: usize,
+    wanted: usize,
+}
+
+fn all_wanted_verified(state: &Arc<Mutex<State>>) -> bool {
+    let st = lock_state(state);
+    st.wanted > 0 && st.completed >= st.wanted
 }
 
 fn lock_state(state: &Arc<Mutex<State>>) -> MutexGuard<'_, State> {
@@ -360,6 +366,7 @@ pub(super) fn extract(
     }
     let shared = Arc::new(Mutex::new(State {
         queue,
+        wanted: files.len(),
         ..State::default()
     }));
     let res = run_controlled(&archive, password, cancel, &shared, limit);
@@ -417,7 +424,7 @@ fn run_controlled(
             }
         });
         let out = archive.extract_with_control(opts, |m: &ArchiveMember| {
-            if cancel.load(Ordering::Relaxed) {
+            if cancel.load(Ordering::Relaxed) || all_wanted_verified(shared) {
                 return Ok(ExtractionDecision::Stop);
             }
             Ok(choose_member(shared, m, limit))
@@ -586,6 +593,54 @@ mod tests {
         a.unpack(&out2, &AtomicU64::new(0), &AtomicBool::new(false))
             .unwrap();
         assert_eq!(fs::read(out2.join("zero.txt")).unwrap(), b"");
+    }
+
+    #[test]
+    fn rar_stops_after_last_requested_member_without_decoding_corrupt_suffix() {
+        for ver in [ArchiveVersion::Rar40, ArchiveVersion::Rar50] {
+            let tmp = tempfile::tempdir().unwrap();
+            let p = tmp.path().join("suffix.rar");
+            let pat: Vec<u8> = (0..32768u32)
+                .map(|i| ((i * 7919 + 13) % 251) as u8)
+                .collect();
+            let mut b = Builder::new(ver).store(true).solid(false);
+            b.add_bytes(
+                b"first.txt".to_vec(),
+                b"wanted prefix body".to_vec(),
+                None,
+                None,
+            )
+            .unwrap();
+            b.add_bytes(b"later.bin".to_vec(), pat.clone(), None, None)
+                .unwrap();
+            let mut bytes = b.to_bytes().unwrap();
+            // Corrupt one byte inside later.bin's payload (not headers or first member).
+            let pos = bytes.windows(4096).position(|w| w == &pat[..4096]).unwrap();
+            bytes[pos + 100] ^= 0xff;
+            fs::write(&p, &bytes).unwrap();
+
+            let a = open_pw(&p, None).unwrap();
+            let (_t, f) = a
+                .extract_temp(
+                    "first.txt",
+                    u64::MAX,
+                    &AtomicU64::new(0),
+                    &AtomicBool::new(false),
+                )
+                .unwrap();
+            assert_eq!(fs::read(f).unwrap(), b"wanted prefix body");
+
+            // Control: the suffix really is broken when it IS requested/decoded.
+            assert!(
+                a.extract_temp(
+                    "later.bin",
+                    u64::MAX,
+                    &AtomicU64::new(0),
+                    &AtomicBool::new(false),
+                )
+                .is_err()
+            );
+        }
     }
 
     #[test]

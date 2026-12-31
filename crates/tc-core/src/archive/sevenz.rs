@@ -101,6 +101,23 @@ fn is_link(e: &ArchiveEntry) -> bool {
     e.has_windows_attributes && (e.windows_attributes >> 16) & 0o170000 == 0o120000
 }
 
+/// Drains an unselected entry in bounded reads so cancellation is observed during the drain.
+/// Returning `EntryDecision::Continue` afterwards leaves nothing unread for the library to drain.
+fn drain_unselected(input: &mut dyn Read, cancel: &AtomicBool) -> Result<()> {
+    let mut buf = [0u8; 64 * 1024];
+    loop {
+        if cancel.load(Ordering::Relaxed) {
+            return Err(Error::Cancelled);
+        }
+        let n = input
+            .read(&mut buf)
+            .map_err(|e| err(format!("7z skip: {e}")))?;
+        if n == 0 {
+            return Ok(());
+        }
+    }
+}
+
 pub(super) fn needs_password(file: &Path, cancel: &AtomicBool) -> Result<bool> {
     if cancel.load(Ordering::Relaxed) {
         return Err(Error::Cancelled);
@@ -217,8 +234,16 @@ pub(super) fn extract(
     let mut failure: Option<Error> = None;
     let has_pw = a.password.as_ref().is_some_and(|p| !p.0.is_empty());
     let res = r.for_each_entries_with_decision(|entry, input| {
+        if cancel.load(Ordering::Relaxed) {
+            failure = Some(Error::Cancelled);
+            return Ok(EntryDecision::Stop);
+        }
         let idx = entry as *const ArchiveEntry as usize;
         let Some(f) = ptrs.get(&idx).and_then(|i| files.get(i)) else {
+            if let Err(e) = drain_unselected(input, cancel) {
+                failure = Some(e);
+                return Ok(EntryDecision::Stop);
+            }
             return Ok(EntryDecision::Continue);
         };
         if let Err(e) = write_file(input, &f.0, f.1.modified, limit, progress, cancel) {
@@ -314,6 +339,58 @@ mod tests {
         w.push_archive_entry(dir, None::<std::io::Cursor<Vec<u8>>>)
             .unwrap();
         w.finish().unwrap();
+    }
+
+    #[test]
+    fn sevenz_unselected_drain_stops_on_cancel() {
+        use super::drain_unselected;
+        use std::io::Cursor;
+        use std::sync::atomic::Ordering;
+
+        struct TripReader<'a> {
+            inner: Cursor<Vec<u8>>,
+            cancel: &'a AtomicBool,
+        }
+        impl std::io::Read for TripReader<'_> {
+            fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+                let n = self.inner.read(buf)?;
+                if self.inner.position() >= 128 * 1024 {
+                    self.cancel.store(true, Ordering::Relaxed);
+                }
+                Ok(n)
+            }
+        }
+
+        let cancel = AtomicBool::new(false);
+        let mut r = TripReader {
+            inner: Cursor::new(vec![7u8; 8 * 1024 * 1024]),
+            cancel: &cancel,
+        };
+        let res = drain_unselected(&mut r, &cancel);
+        assert!(matches!(res, Err(Error::Cancelled)));
+        let read = r.inner.position();
+        assert!(
+            read < 1024 * 1024,
+            "drain read too far after cancel: {read}"
+        );
+
+        // Whole-archive extraction with cancel already set during predecessor drain.
+        let tmp = tempfile::tempdir().unwrap();
+        let p = tmp.path().join("c.7z");
+        for solid in [false, true] {
+            build_7z(&p, solid);
+            let a = open_pw(&p, None).unwrap();
+            let out = tmp.path().join(format!("out_{solid}"));
+            let res = a.extract(
+                "d/b.txt",
+                &out.join("b.txt"),
+                u64::MAX,
+                &AtomicU64::new(0),
+                &AtomicBool::new(true),
+            );
+            assert!(matches!(res, Err(Error::Cancelled)));
+            assert!(!out.join("b.txt").exists());
+        }
     }
 
     #[test]

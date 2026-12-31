@@ -15,7 +15,7 @@ use lzxd::{Lzxd, WindowSize};
 use tempfile::NamedTempFile;
 
 use super::{Archive, Item, ItemSource, dos_fields_time, err, sanitize};
-use crate::{Error, Result, io_err};
+use crate::{Error, Result, io_err, ops};
 
 const FLAG_PREV_CABINET: u16 = 0x1;
 const FLAG_NEXT_CABINET: u16 = 0x2;
@@ -68,6 +68,67 @@ fn lzx_window(bits: u16) -> Result<WindowSize> {
         25 => WindowSize::MB32,
         _ => return Err(err(format!("invalid CAB LZX window size {bits}"))),
     })
+}
+
+/// CAB `CSum` accumulator (XOR of 32-bit LE words, MS-MCI fold for tail bytes; rust-cab MIT).
+struct CabChecksum {
+    value: u32,
+    rem: u32,
+    shift: u32,
+}
+
+impl CabChecksum {
+    fn new() -> Self {
+        Self {
+            value: 0,
+            rem: 0,
+            shift: 0,
+        }
+    }
+
+    fn update(&mut self, data: &[u8]) {
+        for &b in data {
+            self.rem |= u32::from(b) << self.shift;
+            self.shift += 8;
+            if self.shift == 32 {
+                self.value ^= self.rem;
+                self.rem = 0;
+                self.shift = 0;
+            }
+        }
+    }
+
+    fn value(self) -> u32 {
+        let r = self.rem;
+        match self.shift {
+            0 => self.value,
+            8 => self.value ^ r,
+            16 => self.value ^ (r >> 8) ^ ((r & 0xff) << 8),
+            _ => self.value ^ (r >> 16) ^ (r & 0xff00) ^ ((r & 0xff) << 16),
+        }
+    }
+}
+
+/// Nonzero `csum` covers CFDATA reserve bytes plus data and is XORed with both size fields;
+/// zero `csum` means the writer omitted the checksum.
+fn check_block_csum(
+    csum: u32,
+    reserve: &[u8],
+    raw: &[u8],
+    cb_data: u16,
+    cb_uncomp: u16,
+) -> Result<()> {
+    if csum == 0 {
+        return Ok(());
+    }
+    let mut ck = CabChecksum::new();
+    ck.update(reserve);
+    ck.update(raw);
+    let got = ck.value() ^ (u32::from(cb_data) | (u32::from(cb_uncomp) << 16));
+    if got != csum {
+        return Err(err("CAB block checksum mismatch"));
+    }
+    Ok(())
 }
 
 fn method_of(type_compress: u16) -> Result<Method> {
@@ -183,7 +244,7 @@ pub(super) fn list(a: &Archive, _progress: &AtomicU64, cancel: &AtomicBool) -> R
     if cancel.load(Ordering::Relaxed) {
         return Err(Error::Cancelled);
     }
-    let f = File::open(&a.file).map_err(io_err(&a.file))?;
+    let f = ops::open_regular(&a.file).map_err(io_err(&a.file))?;
     let (_, _folders, entries) = parse_cab(&f)?;
     let mut items = Vec::new();
     for (index, e) in entries.into_iter().enumerate() {
@@ -476,16 +537,19 @@ fn extract_folder(
         }
         let mut hdr = [0u8; 8];
         read_exact_at(f, &mut hdr)?;
-        let cb_data = usize::from(u16_at(&hdr, 4));
-        let cb_uncomp = usize::from(u16_at(&hdr, 6));
-        if cb_uncomp > MAX_BLOCK_UNCOMP {
+        let csum = u32_at(&hdr, 0);
+        let cb_data = u16_at(&hdr, 4);
+        let cb_uncomp = u16_at(&hdr, 6);
+        if usize::from(cb_uncomp) > MAX_BLOCK_UNCOMP {
             return Err(err("CAB block uncompressed size exceeds 32 KiB"));
         }
-        skip(f, u64::from(data_reserve))?;
-        let mut raw = vec![0u8; cb_data];
+        let mut reserve = vec![0u8; usize::from(data_reserve)];
+        read_exact_at(f, &mut reserve)?;
+        let mut raw = vec![0u8; usize::from(cb_data)];
         read_exact_at(f, &mut raw)?;
-        let out = dec.block(&raw, cb_uncomp)?;
-        if out.len() != cb_uncomp {
+        check_block_csum(csum, &reserve, &raw, cb_data, cb_uncomp)?;
+        let out = dec.block(&raw, usize::from(cb_uncomp))?;
+        if out.len() != usize::from(cb_uncomp) {
             return Err(err("CAB block decoded length mismatch"));
         }
         sink.feed(&out)?;
@@ -503,7 +567,7 @@ pub(super) fn extract(
     if files.is_empty() {
         return Ok(());
     }
-    let mut f = File::open(&a.file).map_err(io_err(&a.file))?;
+    let mut f = ops::open_regular(&a.file).map_err(io_err(&a.file))?;
     let (data_reserve, folders, entries) = parse_cab(&f)?;
     let mut by_folder: HashMap<usize, Vec<Wanted>> = HashMap::new();
     for (&index, (target, it)) in files {
@@ -540,7 +604,9 @@ pub(super) fn extract(
 
 #[cfg(test)]
 mod tests {
-    use super::{Archive, AtomicBool, AtomicU64, File, Method, parse_cab};
+    use super::{
+        Archive, AtomicBool, AtomicU64, File, Method, check_block_csum, parse_cab, u16_at, u32_at,
+    };
     use crate::archive::golden;
     use std::collections::BTreeMap;
     use std::fs;
@@ -707,5 +773,74 @@ mod tests {
             .is_err()
         );
         assert!(!target.exists());
+    }
+
+    #[cfg(unix)] // FIFOs are Unix-only; mkfifo works on Linux and macOS
+    #[test]
+    fn cab_fifo_fails_without_blocking() {
+        let tmp = tempfile::tempdir().unwrap();
+        let fifo = tmp.path().join("pipe.cab");
+        let ok = std::process::Command::new("mkfifo")
+            .arg(&fifo)
+            .status()
+            .unwrap()
+            .success();
+        assert!(ok);
+        assert!(Archive::open(&fifo, &AtomicU64::new(0), &AtomicBool::new(false)).is_err());
+    }
+
+    #[test]
+    fn cab_store_checksum_catches_corruption_and_allows_zero_checksum() {
+        let tmp = tempfile::tempdir().unwrap();
+        let mut bytes = golden::unhex(golden::CAB_STORE);
+        fs::write(tmp.path().join("orig.cab"), &bytes).unwrap();
+        let orig = File::open(tmp.path().join("orig.cab")).unwrap();
+        let (data_reserve, folders, _) = parse_cab(&orig).unwrap();
+        assert_eq!(data_reserve, 0);
+        let block_off = folders[0].data_off as usize;
+        let csum = u32_at(&bytes, block_off);
+        let cb_data = u16_at(&bytes, block_off + 4);
+        let cb_uncomp = u16_at(&bytes, block_off + 6);
+        assert_ne!(csum, 0, "makecab STORE fixture carries a checksum");
+
+        // Unit-level: reserve bytes and both size fields participate in csum.
+        let raw = &bytes[block_off + 8..block_off + 8 + usize::from(cb_data)];
+        assert!(check_block_csum(csum, &[], raw, cb_data, cb_uncomp).is_ok());
+        assert!(check_block_csum(csum, &[], raw, cb_data.wrapping_add(1), cb_uncomp).is_err());
+        assert!(check_block_csum(csum, &[1], raw, cb_data, cb_uncomp).is_err());
+        assert!(check_block_csum(0, &[9], b"anything", 8, 8).is_ok());
+
+        // One changed STORE payload byte with unchanged checksum: extraction fails, nothing published.
+        let payload_pos = block_off + 8;
+        bytes[payload_pos] ^= 0x01;
+        let bad = tmp.path().join("bad.cab");
+        fs::write(&bad, &bytes).unwrap();
+        let a = open(&bad);
+        let entry = a.items.iter().find(|i| i.size > 0).unwrap();
+        let target = tmp.path().join("out").join(&entry.path);
+        assert!(
+            a.extract(
+                &entry.path,
+                &target,
+                u64::MAX,
+                &AtomicU64::new(0),
+                &AtomicBool::new(false)
+            )
+            .is_err()
+        );
+        assert!(!target.exists());
+
+        // Same changed payload with checksum omitted (0): supported and extracts.
+        bytes[block_off..block_off + 4].fill(0);
+        fs::write(&bad, &bytes).unwrap();
+        a.extract(
+            &entry.path,
+            &target,
+            u64::MAX,
+            &AtomicU64::new(0),
+            &AtomicBool::new(false),
+        )
+        .unwrap();
+        assert!(target.is_file());
     }
 }

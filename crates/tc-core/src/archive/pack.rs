@@ -651,6 +651,28 @@ mod tests {
         assert!(!target.exists());
     }
 
+    #[test]
+    fn pack_never_clobbers_target_created_after_preflight() {
+        let tmp = tempfile::tempdir().unwrap();
+        let src = tmp.path().join("note.txt");
+        fs::write(&src, b"pack me").unwrap();
+        let target = tmp.path().join("out.zip");
+        let (p, c) = no();
+        // Preflight passes (target absent), then another process creates sentinel target.
+        assert!(fs::symlink_metadata(&target).is_err());
+        fs::write(&target, b"sentinel bytes").unwrap();
+        let res = pack(std::slice::from_ref(&src), &target, opts(&target), &p, &c);
+        assert!(res.is_err());
+        assert_eq!(fs::read(&target).unwrap(), b"sentinel bytes");
+        for entry in fs::read_dir(tmp.path()).unwrap() {
+            let name = entry.unwrap().file_name();
+            assert!(
+                !name.to_string_lossy().starts_with(".tc-tmp-"),
+                "temp file leaked: {name:?}"
+            );
+        }
+    }
+
     #[cfg(unix)]
     #[test]
     fn symlinks_are_stored_as_links() {

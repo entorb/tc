@@ -180,6 +180,18 @@ fn err(e: impl ToString) -> Error {
     Error::Archive(e.to_string())
 }
 
+/// Listing metadata ceilings: retained items and aggregate path bytes.
+pub(super) const MAX_LIST_ITEMS: usize = 500_000;
+pub(super) const MAX_LIST_NAME_BYTES: usize = 128 * 1024 * 1024;
+
+/// Rejects growing a listing past the item-count or aggregate-name-byte budget.
+pub(super) fn check_list_budget(count: usize, name_bytes: usize) -> Result<()> {
+    if count >= MAX_LIST_ITEMS || name_bytes > MAX_LIST_NAME_BYTES {
+        return Err(err("archive entry list exceeds metadata budget"));
+    }
+    Ok(())
+}
+
 /// Counts compressed bytes read, as listing progress.
 struct Counting<'a, R>(R, &'a AtomicU64);
 
@@ -757,6 +769,14 @@ impl Archive {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn list_budget_caps_counts_and_name_bytes() {
+        assert!(check_list_budget(0, 0).is_ok());
+        assert!(check_list_budget(MAX_LIST_ITEMS - 1, MAX_LIST_NAME_BYTES).is_ok());
+        assert!(check_list_budget(MAX_LIST_ITEMS, 0).is_err());
+        assert!(check_list_budget(1, MAX_LIST_NAME_BYTES + 1).is_err());
+    }
 
     fn no() -> (AtomicU64, AtomicBool) {
         (AtomicU64::new(0), AtomicBool::new(false))
