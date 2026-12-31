@@ -15,10 +15,10 @@ use std::sync::mpsc::{self, Receiver, TryRecvError};
 use std::sync::{Arc, Mutex};
 use std::thread;
 use tc_core::cmdline::LineEdit;
-use tc_core::find;
-use tc_core::find::Hit;
 use tc_core::panel::Entry;
 use tc_core::vfs;
+use tc_find as find;
+use tc_find::Hit;
 
 // Find form row labels; also the keys of the find history lines.
 pub(in crate::app) const F_NAME: &str = "Name (masks)";
@@ -674,9 +674,9 @@ mod tests {
     use std::sync::Arc;
     use std::sync::mpsc;
     use tc_core::cmdline::LineEdit;
-    use tc_core::find;
-    use tc_core::find::Hit;
     use tc_core::panel::{Entry, Panel};
+    use tc_find as find;
+    use tc_find::Hit;
 
     use crate::app::tests::{key, settle, two_panels, type_keys, wait, with};
 

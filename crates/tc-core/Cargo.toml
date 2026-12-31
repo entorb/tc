@@ -5,7 +5,6 @@ edition = "2024"
 
 [dependencies]
 ignore = "0.4.34"
-jiff = "1.0.1"
 regex = "1.13.1"
 sysinfo = { version = "0.40.3", default-features = false, features = ["disk", "network", "system", "user"] }
 tc-archive = { path = "../tc-archive" }

@@ -575,7 +575,7 @@ mod tests {
     #[ignore = "needs a server"]
     fn live_find_remote_quoting() {
         use std::sync::atomic::AtomicBool;
-        use tc_core::find::{Content, Query, find_remote};
+        use tc_find::{Content, Query, find_remote};
         for l in live("find") {
             let tmp = tempfile::tempdir().unwrap();
             let src = tmp.path().join("s");

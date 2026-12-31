@@ -5,8 +5,8 @@ use super::{App, FormRow, Mode};
 use crate::{KeyCode, KeyEvent};
 use std::time::SystemTime;
 use tc_core::cmdline::LineEdit;
-use tc_core::find::{parse_age, parse_size};
 use tc_core::panel::{EntryFilter, ext_counts};
+use tc_find::{parse_age, parse_size};
 
 const F_NAME: &str = "Name contains";
 const F_MIN: &str = "Min size (10k, 5M)";

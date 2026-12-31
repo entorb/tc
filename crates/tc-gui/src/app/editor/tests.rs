@@ -7,7 +7,7 @@ use crate::{KeyCode, KeyEvent, KeyModifiers};
 use std::sync::Arc;
 use std::sync::mpsc;
 
-use tc_core::find;
+use tc_find as find;
 
 use tc_core::panel::Panel;
 

@@ -19,7 +19,8 @@ mod load;
 mod select;
 pub use filter::{EntryFilter, ext_counts};
 
-pub(crate) use entries::{entry_for, entry_with};
+pub(crate) use entries::entry_for;
+pub use entries::entry_with;
 use entries::{read_entries, sort_entries};
 use load::{Pending, Then};
 

@@ -3,8 +3,8 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, UNIX_EPOCH};
 
 use super::{Content, MAX_LINE, MAX_RESULTS, Query};
-use crate::panel::Entry;
-use crate::vfs::{Remote, sh_quote};
+use tc_core::panel::Entry;
+use tc_core::vfs::{Remote, sh_quote};
 
 /// One `find` on the server for `q` under `root` (see [`Query::remote_unsupported`]; content
 /// runs one `grep` per file). Output records: `type size mtime relative-path`, NUL separated,
@@ -73,7 +73,7 @@ fn remote_conds(q: &Query) -> Vec<String> {
     conds
 }
 
-/// `find -name` pattern of a mask: only `*` and `?` are wildcards ([`crate::search::Masks`]),
+/// `find -name` pattern of a mask: only `*` and `?` are wildcards ([`tc_core::search::Masks`]),
 /// `[`, `]` and `\` match literally.
 fn glob_escape(mask: &str) -> String {
     mask.chars().fold(String::new(), |mut out, c| {
@@ -139,7 +139,7 @@ pub fn find_remote(
     q: &Query,
     cancel: &AtomicBool,
     mut out: impl FnMut(Entry),
-) -> crate::Result<()> {
+) -> tc_core::Result<()> {
     let mut found = 0;
     r.exec(&remote_command(root, q), &mut |stream| {
         let mut reader = BufReader::new(stream);
@@ -151,7 +151,7 @@ pub fn find_remote(
                 .by_ref()
                 .take(MAX_LINE)
                 .read_until(0, &mut rec)
-                .map_err(|e| crate::Error::Remote(e.to_string()))?;
+                .map_err(|e| tc_core::Error::Remote(e.to_string()))?;
             if n == 0 || cancel.load(Ordering::Relaxed) || found >= MAX_RESULTS {
                 return Ok(());
             }
@@ -189,7 +189,7 @@ mod tests {
     use jiff::{SignedDuration, Timestamp};
 
     use super::*;
-    use crate::find::parse_age;
+    use crate::parse_age;
 
     #[test]
     fn remote_command_quotes_and_prunes() {

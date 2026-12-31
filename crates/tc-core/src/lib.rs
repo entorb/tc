@@ -6,7 +6,6 @@ use std::path::PathBuf;
 pub use tc_archive as archive;
 pub mod cmdline;
 pub mod eta;
-pub mod find;
 pub mod hostclip;
 pub mod hotlist;
 pub mod ops;

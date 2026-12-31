@@ -14,7 +14,7 @@ pub(crate) fn entry_for(name: OsString, path: &Path) -> Option<Entry> {
 }
 
 /// Entry from the not-followed metadata `link_meta`; only symlinks cost extra syscalls.
-pub(crate) fn entry_with(name: OsString, path: &Path, link_meta: fs::Metadata) -> Entry {
+pub fn entry_with(name: OsString, path: &Path, link_meta: fs::Metadata) -> Entry {
     let is_symlink = link_meta.file_type().is_symlink();
     // dangling symlink: fall back to link metadata
     let meta = if is_symlink {

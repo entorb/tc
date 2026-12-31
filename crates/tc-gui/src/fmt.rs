@@ -11,10 +11,10 @@ use std::sync::atomic::Ordering;
 
 use regex::Regex;
 use tc_core::cmdline::LineEdit;
-use tc_core::find::{Hit, MAX_RESULTS};
 use tc_core::panel::{CompareKind, Entry, SortKey};
 use tc_edit::edit::{Editor, Eol, human};
 use tc_edit::syntax::{self, Kind, LineState, Syntax};
+use tc_find::{Hit, MAX_RESULTS};
 use tc_remote::Prompt;
 use unicode_width::{UnicodeWidthChar, UnicodeWidthStr};
 

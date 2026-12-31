@@ -9,8 +9,8 @@ use ignore::{DirEntry, WalkBuilder, WalkState};
 use jiff::Timestamp;
 use regex::Regex;
 
-use crate::panel::{Entry, entry_with};
-use crate::search::{self, Masks};
+use tc_core::panel::{Entry, entry_with};
+use tc_core::search::{self, Masks};
 
 mod parse;
 mod remote;
@@ -286,7 +286,7 @@ fn scan(
     cancel: &AtomicBool,
     mut hit: impl FnMut(u64, &str) -> bool,
 ) -> Option<bool> {
-    let mut reader = BufReader::new(crate::ops::open_regular(path).ok()?);
+    let mut reader = BufReader::new(tc_core::ops::open_regular(path).ok()?);
     let (mut buf, mut line, mut matched) = (Vec::new(), 1, false);
     loop {
         buf.clear();

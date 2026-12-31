@@ -5305,7 +5305,6 @@ name = "tc-core"
 version = "0.1.0"
 dependencies = [
  "ignore",
- "jiff",
  "regex",
  "rustix 1.1.6",
  "sysinfo",
@@ -5341,6 +5340,17 @@ dependencies = [
 ]
 
 [[package]]
+name = "tc-find"
+version = "0.1.0"
+dependencies = [
+ "ignore",
+ "jiff",
+ "regex",
+ "tc-core",
+ "tempfile",
+]
+
+[[package]]
 name = "tc-gui"
 version = "0.1.0"
 dependencies = [
@@ -5359,6 +5369,7 @@ dependencies = [
  "tc-core",
  "tc-db",
  "tc-edit",
+ "tc-find",
  "tc-ncdu",
  "tc-remote",
  "tc-rename",
@@ -5387,6 +5398,7 @@ dependencies = [
  "rustls",
  "suppaftp",
  "tc-core",
+ "tc-find",
  "tc-ncdu",
  "tc-rename",
  "tc-top",
