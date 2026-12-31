@@ -13,12 +13,12 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::thread;
 use tc_core::cmdline::{self, LineEdit};
-use tc_core::ncdu::treemap::{self, Tile};
-use tc_core::ncdu::{self, Node};
 use tc_core::ops;
 use tc_core::panel::Entry;
 use tc_core::vfs::{self, Remote, Side};
 use tc_edit::edit::human;
+use tc_ncdu::treemap::{self, Tile};
+use tc_ncdu::{self as ncdu, Node};
 
 type Deletion = (Vec<usize>, Vec<OsString>, Arc<AtomicUsize>);
 
@@ -931,7 +931,7 @@ mod tests {
         assert!(
             tiles
                 .iter()
-                .all(|t| t.kind == tc_core::ncdu::treemap::Kind::Dir && t.depth <= 1)
+                .all(|t| t.kind == tc_ncdu::treemap::Kind::Dir && t.depth <= 1)
         );
     }
 

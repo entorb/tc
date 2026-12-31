@@ -683,33 +683,4 @@ mod tests {
         r.delete(Path::new("/d")).unwrap();
         assert_eq!(m.paths(), ["/"]);
     }
-
-    #[test]
-    fn ncdu_scan_remote_tree_skips_links() {
-        let m = Mem::new();
-        m.dir("/d");
-        m.dir("/d/sub");
-        m.put("/d/sub/a", b"abc");
-        m.put("/d/b", b"de");
-        m.link("/d/loop", "/d");
-        let root = crate::ncdu::scan_remote(
-            m.as_ref(),
-            Path::new("/d"),
-            &crate::ncdu::Filter::default(),
-            &Progress::default(),
-        );
-        assert_eq!(
-            (root.name.to_str(), root.size, root.files),
-            (Some("d"), 5, 3)
-        );
-        assert_eq!(root.children[0].name, "sub");
-        assert_eq!((root.children[0].size, root.children[0].files), (3, 1));
-        // masks: `sub` pruned, `b` and the link counted
-        let f = crate::ncdu::Filter {
-            exclude: "sub".into(),
-            ..Default::default()
-        };
-        let root = crate::ncdu::scan_remote(m.as_ref(), Path::new("/d"), &f, &Progress::default());
-        assert_eq!((root.size, root.files, root.children.len()), (2, 2, 2));
-    }
 }

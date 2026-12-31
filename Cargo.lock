@@ -5359,6 +5359,7 @@ dependencies = [
  "tc-core",
  "tc-db",
  "tc-edit",
+ "tc-ncdu",
  "tc-remote",
  "tc-rename",
  "tc-top",
@@ -5366,6 +5367,15 @@ dependencies = [
  "unicode-width",
  "winresource",
  "zip",
+]
+
+[[package]]
+name = "tc-ncdu"
+version = "0.1.0"
+dependencies = [
+ "ignore",
+ "tc-core",
+ "tempfile",
 ]
 
 [[package]]
@@ -5377,6 +5387,7 @@ dependencies = [
  "rustls",
  "suppaftp",
  "tc-core",
+ "tc-ncdu",
  "tc-rename",
  "tc-top",
  "tempfile",

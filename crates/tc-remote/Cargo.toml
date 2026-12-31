@@ -19,6 +19,7 @@ webpki-roots = "1.0.12"
 workspace = true
 
 [dev-dependencies]
+tc-ncdu = { version = "0.1.0", path = "../tc-ncdu" }
 tc-rename = { version = "0.1.0", path = "../tc-rename" }
 tc-top = { version = "0.1.0", path = "../tc-top" }
 tempfile = "3.27.0"

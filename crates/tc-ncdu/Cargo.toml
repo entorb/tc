@@ -1,0 +1,15 @@
+[package]
+name = "tc-ncdu"
+version = "0.1.0"
+edition = "2024"
+
+[dependencies]
+ignore = "0.4.34"
+tc-core = { version = "0.1.0", path = "../tc-core" }
+
+[dev-dependencies]
+tc-core = { version = "0.1.0", path = "../tc-core", features = ["mem"] }
+tempfile = "3.27.0"
+
+[lints]
+workspace = true

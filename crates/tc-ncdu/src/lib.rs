@@ -14,9 +14,9 @@ use std::thread;
 
 use ignore::{WalkBuilder, WalkState};
 
-use crate::ops::Progress;
-use crate::search::Masks;
-use crate::vfs::{self, Remote};
+use tc_core::ops::Progress;
+use tc_core::search::Masks;
+use tc_core::vfs::{self, Remote};
 
 /// One entry of the tree; a directory sums its children.
 #[derive(Debug, Default)]
@@ -308,7 +308,7 @@ const MAX_RECORD: usize = 64 << 10;
 
 /// Tree from `find -printf '%y %s %P\0'` output (pre-order: a directory before its contents).
 /// `None` without a single record; `Err(Cancelled)` on `p.cancel`.
-fn parse_find(out: &mut dyn Read, p: &Progress) -> crate::Result<Option<Node>> {
+fn parse_find(out: &mut dyn Read, p: &Progress) -> tc_core::Result<Option<Node>> {
     let mut out = BufReader::new(out);
     // open directories from the root down, with their relative paths
     let mut stack: Vec<(String, Node)> = vec![(
@@ -325,9 +325,9 @@ fn parse_find(out: &mut dyn Read, p: &Progress) -> crate::Result<Option<Node>> {
         let n = (&mut out)
             .take(MAX_RECORD as u64)
             .read_until(0, &mut rec)
-            .map_err(|e| crate::Error::Remote(e.to_string()))?;
+            .map_err(|e| tc_core::Error::Remote(e.to_string()))?;
         if p.cancel.load(Ordering::Relaxed) {
-            return Err(crate::Error::Cancelled);
+            return Err(tc_core::Error::Cancelled);
         }
         if rec.pop() != Some(0) {
             // a record cut off or too long: a broken stream, not a tree to trust
@@ -706,5 +706,34 @@ mod tests {
             (root.size, root.files, root.name.to_str()),
             (1, 1, Some("r"))
         );
+    }
+
+    #[test]
+    fn ncdu_scan_remote_tree_skips_links() {
+        let m = tc_core::vfs::mem::Mem::new();
+        m.dir("/d");
+        m.dir("/d/sub");
+        m.put("/d/sub/a", b"abc");
+        m.put("/d/b", b"de");
+        m.link("/d/loop", "/d");
+        let root = scan_remote(
+            m.as_ref(),
+            Path::new("/d"),
+            &Filter::default(),
+            &Progress::default(),
+        );
+        assert_eq!(
+            (root.name.to_str(), root.size, root.files),
+            (Some("d"), 5, 3)
+        );
+        assert_eq!(root.children[0].name, "sub");
+        assert_eq!((root.children[0].size, root.children[0].files), (3, 1));
+        // masks: `sub` pruned, `b` and the link counted
+        let f = Filter {
+            exclude: "sub".into(),
+            ..Default::default()
+        };
+        let root = scan_remote(m.as_ref(), Path::new("/d"), &f, &Progress::default());
+        assert_eq!((root.size, root.files, root.children.len()), (2, 2, 2));
     }
 }

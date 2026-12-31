@@ -10,7 +10,6 @@ use eframe::egui::{
 use egui_extras::{Column, TableRow};
 use std::sync::Arc;
 use tc_core::cmdline::LineEdit;
-use tc_core::ncdu::treemap::Tile;
 use tc_core::sync::Status;
 use tc_edit::edit::human;
 use tc_gui::app::Top;
@@ -21,6 +20,7 @@ use tc_gui::fmt::{
 };
 use tc_gui::fmt::{top_charts, top_core_charts, top_footer, top_header, top_prompt, top_title};
 use tc_gui::{KeyCode, KeyEvent, KeyModifiers};
+use tc_ncdu::treemap::Tile;
 use tc_top::ProcSort;
 pub(super) fn draw_found(ui: &mut Ui, app: &mut App) {
     let Mode::Found(f) = &mut app.mode else {

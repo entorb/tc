@@ -9,7 +9,6 @@ pub mod eta;
 pub mod find;
 pub mod hostclip;
 pub mod hotlist;
-pub mod ncdu;
 pub mod ops;
 pub mod panel;
 pub mod popular;
