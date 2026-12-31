@@ -192,7 +192,7 @@ fn pack_typed_events_reach_name_and_folder_fields() {
 
     // click Folder label, then type into the Folder field through egui
     click_text(&ctx, &mut app, &mut look, "Folder");
-    assert_eq!(pack_form(&app).focus, 3);
+    assert_eq!(pack_form(&app).focus, 2);
     for _ in 0..3 {
         frame(&ctx, &mut app, &mut look, vec![]);
     }
@@ -206,7 +206,14 @@ fn pack_typed_events_reach_name_and_folder_fields() {
     );
     assert_eq!(pack_form(&app).folder.text, "typed-dir");
 
-    // Shift+Tab from Folder goes to Compression, Shift+Tab to Type
+    // Tab from Folder goes to Compression (skipping Age checkbox? Folder 2 -> Compression 3), Shift+Tab back
+    frame(
+        &ctx,
+        &mut app,
+        &mut look,
+        vec![press(Key::Tab, Modifiers::NONE)],
+    );
+    assert_eq!(pack_form(&app).focus, 3);
     frame(
         &ctx,
         &mut app,
@@ -298,9 +305,7 @@ fn pack_labels_and_buttons_work_with_mouse() {
     // Footer shows Pack footer, not panel footer
     let out = frame(&ctx, &mut app, &mut look, vec![]);
     let texts = painted_texts(&out);
-    assert!(
-        texts.contains("Enter Pack") && texts.contains("F10 Close") && texts.contains("F1 Help")
-    );
+    assert!(texts.contains("F4 Pack") && texts.contains("F10 Close") && texts.contains("F1 Help"));
 
     // Cancel button closes without packing
     click_text(&ctx, &mut app, &mut look, "Cancel");
@@ -329,25 +334,6 @@ fn pack_labels_and_buttons_work_with_mouse() {
 fn pack_type_dropdown_selects_option_by_mouse() {
     let (_src, _dst, mut app, ctx, mut look) = app_on_pack();
     assert_eq!(pack_form(&app).suffix(), ".zip");
-    for i in 0..4 {
-        let out = frame(&ctx, &mut app, &mut look, vec![]);
-        eprintln!(
-            "PASS {i}: modal rect = {:?}, viewport = {:?}",
-            ctx.memory(|m| m.area_rect(egui::Id::unique("pack"))),
-            ctx.input(|i| i.viewport().inner_rect)
-        );
-        for sh in &out.shapes {
-            if let egui::Shape::Text(t) = &sh.shape {
-                eprintln!(
-                    "  text {:?} pos {:?} clip {:?}",
-                    t.galley.text(),
-                    t.pos,
-                    sh.clip_rect
-                );
-            }
-        }
-    }
-
     // ComboBox header currently shows "zip" (suffix label behind name is ".zip")
     click_text(&ctx, &mut app, &mut look, "zip");
     frame(&ctx, &mut app, &mut look, vec![]);
@@ -364,8 +350,51 @@ fn pack_type_dropdown_selects_option_by_mouse() {
     let pos = text_center(&out, "-9 (max)").expect("dropdown option -9 (max) painted");
     click_at(&ctx, &mut app, &mut look, pos);
     assert_eq!(pack_form(&app).level_idx, 3);
-    assert_eq!(pack_form(&app).focus, 2);
+    assert_eq!(pack_form(&app).focus, 3);
 
     click_text(&ctx, &mut app, &mut look, "Compression");
     assert_eq!(pack_form(&app).level_idx, 0); // wrapped 3 -> 0
+}
+
+#[test]
+fn pack_footer_buttons_receive_clicks_above_backdrop() {
+    let (_src, _dst, mut app, ctx, mut look) = app_on_pack();
+
+    // F1 Help footer button opens help without closing Pack
+    click_text(&ctx, &mut app, &mut look, "F1 Help");
+    assert!(app.help, "footer F1 Help click did not open help");
+    assert!(
+        matches!(app.mode, Mode::Pack(_)),
+        "footer F1 Help closed Pack"
+    );
+    app.help_key(KeyEvent::new(KeyCode::F(1), KeyModifiers::NONE));
+    frame(&ctx, &mut app, &mut look, vec![]);
+    assert!(!app.help);
+
+    // F4 Pack footer button runs Pack (fails inline on empty name rather than closing dialog)
+    app.set_line(String::new(), 0);
+    click_text(&ctx, &mut app, &mut look, "F4 Pack");
+    assert!(
+        matches!(&app.mode, Mode::Pack(f) if f.error.is_some()),
+        "footer F4 Pack click did not reach Pack confirm"
+    );
+
+    // F10 Close footer button closes Pack
+    click_text(&ctx, &mut app, &mut look, "F10 Close");
+    assert!(matches!(app.mode, Mode::Normal), "footer F10 click failed");
+
+    // outside click on a panel row closes Pack via Esc and does not act on the panel row
+    let cursor_before = app.panels[0].current().map(|e| e.name.clone());
+    app.on_key(KeyEvent::new(KeyCode::F(5), KeyModifiers::ALT));
+    assert!(matches!(app.mode, Mode::Pack(_)));
+    click_at(&ctx, &mut app, &mut look, egui::pos2(30.0, 250.0));
+    frame(&ctx, &mut app, &mut look, vec![]);
+    assert!(
+        matches!(app.mode, Mode::Normal),
+        "outside click did not close Pack"
+    );
+    assert_eq!(
+        app.panels[0].current().map(|e| e.name.clone()),
+        cursor_before
+    );
 }

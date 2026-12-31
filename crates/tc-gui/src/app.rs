@@ -17,6 +17,7 @@ use tc_core::panel::{EntryFilter, Panel, SortKey};
 use tc_core::vfs::Remote;
 use tc_core::{hotlist, ops, view::Viewer};
 
+mod age;
 mod bookmark_edit;
 mod bookmarks;
 mod browse_sync;
@@ -46,6 +47,8 @@ mod update;
 mod view_sel;
 mod widgets;
 mod xfer;
+pub use age::{AgeKeyClick, AgeKeyForm};
+pub(in crate::app) use age::{AgeKeyPurpose, history_step, is_age_path};
 pub use bookmark_edit::{BmClick, BookmarkForm, BookmarkRow};
 pub use conn_form::{ConnForm, ConnPick};
 pub use connect::Connecting;
@@ -190,8 +193,10 @@ pub enum Mode {
     Settings(SettingsForm),
     /// File properties form (Alt+Enter): mode, owner, group.
     Props(Box<PropsForm>),
-    /// Alt+F5 pack dialog: name, type, compression, folder.
+    /// Alt+F5 pack dialog: name, type, compression, folder, age keys.
     Pack(Box<PackForm>),
+    /// Identity key prompt for opening / unpacking `.age` files.
+    AgeKey(Box<AgeKeyForm>),
 }
 
 enum Done {
@@ -211,6 +216,8 @@ enum Done {
     Props(tc_core::Result<()>),
     /// Pack or unpack finished.
     Packed(tc_core::Result<()>),
+    /// Pack preflight (folder / target / public key) finished.
+    PackChecked(pack::PackCheckOut),
 }
 
 pub struct App {
@@ -241,6 +248,13 @@ pub struct App {
     pub zoom: f32,
     /// Last pack type suffix chosen in Alt+F5 (`.zip` default), saved in settings on Pack.
     pub pack_format: String,
+    /// Recent age public key paths, oldest first (max 10), saved in settings.
+    pub age_pub_hist: Vec<PathBuf>,
+    /// Recent age identity key paths, oldest first (max 10), saved in settings.
+    pub age_key_hist: Vec<PathBuf>,
+    /// Scripted key-file picker results for tests (empty: native dialog). Populated only by tests.
+    #[doc(hidden)]
+    pub age_file_picks: VecDeque<Option<PathBuf>>,
     /// Selected line of the filtered help text.
     pub help_sel: usize,
     /// Visible text rows of the help popup, set by the UI.
@@ -366,6 +380,9 @@ impl App {
             help_filter: String::new(),
             zoom: 1.0,
             pack_format: ".zip".to_owned(),
+            age_pub_hist: Vec::new(),
+            age_key_hist: Vec::new(),
+            age_file_picks: VecDeque::new(),
             help_sel: 0,
             help_rows: 0,
             search: None,
@@ -501,6 +518,7 @@ impl App {
             Mode::Settings(form) => self.settings_key(key, form),
             Mode::Props(form) => self.props_key(key, form),
             Mode::Pack(form) => self.pack_key(key, form),
+            Mode::AgeKey(form) => self.age_key_key(key, form),
             Mode::Transfer(op, targets, mut text) => match key.code {
                 KeyCode::Enter | KeyCode::Esc if self.drop_dest.is_some() => {
                     self.drop_key(key.code, &targets, &text.text);
@@ -906,7 +924,7 @@ impl App {
                     .filter(|e| Format::detect(Path::new(&e.name)).is_some())
                     .map(|e| panel.path().join(&e.name));
                 if let Some(file) = archive {
-                    return self.spawn_archive(self.active, file);
+                    return self.open_archive_path(self.active, file);
                 }
                 let step =
                     browse_sync::step(panel, code == KeyCode::Enter).filter(|_| self.sync_browse);
@@ -973,7 +991,7 @@ impl App {
             && Format::detect(Path::new(&entry.name)).is_some()
         {
             let file = panel.path().join(&entry.name);
-            return self.spawn_archive(other, file);
+            return self.open_archive_path(other, file);
         }
         let dir = (panel.current())
             .filter(|e| e.is_dir && !e.is_parent() && !panel.is_virtual())

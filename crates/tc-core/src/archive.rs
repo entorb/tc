@@ -8,15 +8,19 @@ use std::collections::HashMap;
 use std::fs::{self, File};
 use std::io::{self, BufReader, Read, Write};
 use std::path::{Component, Path, PathBuf};
+use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
+use crate::ops;
 pub use tempfile::TempDir;
 
 use crate::panel::Entry;
 use crate::{Error, Result, io_err};
 
+mod age;
 mod pack;
+pub use age::{AgeIdentities, validate_pub_file};
 pub use pack::{PackOptions, pack};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -34,10 +38,17 @@ pub enum Format {
     Tar(Codec),
     /// One compressed file.
     Single(Codec),
+    /// `tar` compressed with `Codec` (gz or xz), then age-encrypted.
+    TarAge(Codec),
+    /// One raw file, age-encrypted without tar or compression wrapper.
+    SingleAge,
 }
 
 /// Archive name endings, longest first where one ends another (`.tar.gz` before `.gz`).
-const SUFFIXES: [(&str, Format); 12] = [
+const SUFFIXES: [(&str, Format); 15] = [
+    (".tar.gz.age", Format::TarAge(Codec::Gz)),
+    (".tar.xz.age", Format::TarAge(Codec::Xz)),
+    (".age", Format::SingleAge),
     (".zip", Format::Zip),
     (".tar.gz", Format::Tar(Codec::Gz)),
     (".tgz", Format::Tar(Codec::Gz)),
@@ -61,6 +72,11 @@ impl Format {
     /// File name without its archive ending (`a.tar.gz` gives `a`); `None` when no archive.
     pub fn stem(name: &Path) -> Option<String> {
         split(name).map(|(stem, _)| stem)
+    }
+
+    /// Whether the archive is age-encrypted (`.tar.gz.age`, `.tar.xz.age`, `.age`).
+    pub fn is_age(self) -> bool {
+        matches!(self, Format::TarAge(_) | Format::SingleAge)
     }
 }
 
@@ -91,6 +107,7 @@ pub struct Archive {
     pub file: PathBuf,
     format: Format,
     pub items: Vec<Item>,
+    identities: Option<Arc<AgeIdentities>>,
 }
 
 fn err(e: impl ToString) -> Error {
@@ -217,30 +234,59 @@ fn write_file(
     res
 }
 
+fn decode<'a>(codec: Codec, f: BufReader<impl Read + 'a>) -> Box<dyn Read + 'a> {
+    match codec {
+        Codec::None => Box::new(f),
+        Codec::Gz => Box::new(flate2::bufread::MultiGzDecoder::new(f)),
+        Codec::Bz2 => Box::new(bzip2::bufread::MultiBzDecoder::new(f)),
+        Codec::Xz => Box::new(lzma_rust2::XzReader::new(f, true)),
+    }
+}
+
 impl Archive {
     fn stream<'a>(&self, codec: Codec, p: &'a AtomicU64) -> Result<Box<dyn Read + 'a>> {
+        if self.format.is_age() {
+            let ids = self
+                .identities
+                .as_ref()
+                .ok_or_else(|| err("identity key required"))?;
+            let f = Counting(
+                ops::open_regular(&self.file).map_err(io_err(&self.file))?,
+                p,
+            );
+            let plain = ids.decrypt_stream(f)?;
+            return Ok(decode(codec, BufReader::new(plain)));
+        }
         let f = Counting(File::open(&self.file).map_err(io_err(&self.file))?, p);
-        let f = BufReader::new(f);
-        Ok(match codec {
-            Codec::None => Box::new(f),
-            Codec::Gz => Box::new(flate2::bufread::MultiGzDecoder::new(f)),
-            Codec::Bz2 => Box::new(bzip2::bufread::MultiBzDecoder::new(f)),
-            Codec::Xz => Box::new(lzma_rust2::XzReader::new(f, true)),
-        })
+        Ok(decode(codec, BufReader::new(f)))
     }
 
     /// Read the entry list; `progress` counts compressed bytes read (tar, xz).
     pub fn open(file: &Path, progress: &AtomicU64, cancel: &AtomicBool) -> Result<Self> {
+        Self::open_with_age(file, None, progress, cancel)
+    }
+
+    /// Like [`Archive::open`], decrypting `.age` archives with `identities`.
+    pub fn open_with_age(
+        file: &Path,
+        identities: Option<Arc<AgeIdentities>>,
+        progress: &AtomicU64,
+        cancel: &AtomicBool,
+    ) -> Result<Self> {
         let format = Format::detect(file).ok_or_else(|| err("unknown archive type"))?;
+        if format.is_age() && identities.is_none() {
+            return Err(err("identity key required"));
+        }
         let mut a = Self {
             file: file.to_owned(),
             format,
             items: Vec::new(),
+            identities,
         };
         a.items = match format {
             Format::Zip => a.list_zip()?,
-            Format::Tar(c) => a.list_tar(c, progress, cancel)?,
-            Format::Single(_) => {
+            Format::Tar(c) | Format::TarAge(c) => a.list_tar(c, progress, cancel)?,
+            Format::Single(_) | Format::SingleAge => {
                 let name = file.file_stem().unwrap_or_default().to_string_lossy();
                 let path = sanitize(name.as_bytes()).ok_or_else(|| err("bad file name"))?;
                 let modified = fs::metadata(file).and_then(|m| m.modified()).ok();
@@ -414,7 +460,7 @@ impl Archive {
                     put(&mut z.by_index(i).map_err(err)?, &files[&i])?;
                 }
             }
-            Format::Tar(c) => {
+            Format::Tar(c) | Format::TarAge(c) => {
                 let mut left = files.len();
                 let mut tar = tar::Archive::new(self.stream(c, &sink)?);
                 for (i, e) in tar.entries().map_err(err)?.enumerate() {
@@ -430,6 +476,12 @@ impl Archive {
             }
             Format::Single(c) => {
                 let mut r = self.stream(c, &sink)?;
+                if let Some(f) = files.get(&0) {
+                    put(&mut r, f)?;
+                }
+            }
+            Format::SingleAge => {
+                let mut r = self.stream(Codec::None, &sink)?;
                 if let Some(f) = files.get(&0) {
                     put(&mut r, f)?;
                 }

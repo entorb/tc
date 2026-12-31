@@ -12,6 +12,8 @@ use tc_core::{cmdline, hotlist, popular, settings};
 
 use super::{App, FindForm, Mode, rename_rows, rows_from_line};
 
+pub(super) const AGE_KEY_HISTORY: usize = 10;
+
 const SIDES: [&str; 2] = ["left", "right"];
 
 impl App {
@@ -115,6 +117,8 @@ impl App {
             }
             kv.push((format!("{name}.tab"), shown.to_string().into()));
         }
+        kv.extend(key_hist_kv("age_pub", &self.age_pub_hist));
+        kv.extend(key_hist_kv("age_key", &self.age_key_hist));
         kv
     }
 
@@ -175,27 +179,59 @@ impl App {
         {
             self.pack_format = v.to_owned();
         }
+        self.age_pub_hist.clear();
+        self.age_key_hist.clear();
+        for (k, v) in kv {
+            if k == "age_pub" {
+                push_key_hist(&mut self.age_pub_hist, Path::new(v));
+            } else if k == "age_key" {
+                push_key_hist(&mut self.age_key_hist, Path::new(v));
+            }
+        }
     }
 
-    /// Remember the pack type suffix right away, merging into `settings` so foreign keys stay.
-    /// Never blocks packing on an error (reported in `note`); an unreadable file is not overwritten.
-    pub(super) fn remember_pack_format(&mut self, suffix: &str) {
-        self.pack_format = suffix.to_owned();
+    fn merge_settings_kv(&mut self, drop_keys: &[&str], add: Vec<(String, OsString)>) {
         let Some(dir) = &self.config_dir else {
             return;
         };
         let file = dir.join("settings");
         match settings::load(&file) {
             Ok(kv) => {
-                let mut kv: Vec<(String, OsString)> =
-                    kv.into_iter().filter(|(k, _)| k != "pack_format").collect();
-                kv.push(("pack_format".to_owned(), suffix.into()));
+                let mut kv: Vec<(String, OsString)> = kv
+                    .into_iter()
+                    .filter(|(k, _)| !drop_keys.contains(&k.as_str()))
+                    .collect();
+                kv.extend(add);
                 if let Err(e) = settings::save(&file, &kv) {
                     self.note = format!("Cannot save settings: {e:#}");
                 }
             }
             Err(e) => self.note = format!("Cannot read settings: {e:#}"),
         }
+    }
+
+    /// Remember the pack type suffix (inner format) and optionally the public key path right
+    /// away, merging into `settings` so foreign keys stay. Never blocks on an error (shown in
+    /// `note`); an unreadable `settings` is not overwritten.
+    pub(super) fn remember_pack_settings(&mut self, suffix: &str, pub_path: Option<&Path>) {
+        self.pack_format = suffix.to_owned();
+        if let Some(p) = pub_path {
+            push_key_hist(&mut self.age_pub_hist, p);
+        }
+        let mut add = vec![("pack_format".to_owned(), suffix.into())];
+        add.extend(key_hist_kv("age_pub", &self.age_pub_hist));
+        add.extend(key_hist_kv("age_key", &self.age_key_hist));
+        self.merge_settings_kv(&["pack_format", "age_pub", "age_key"], add);
+    }
+
+    /// Remember a confirmed identity key path (oldest-first list on disk, 10 max).
+    pub(super) fn remember_age_keys(&mut self, key_path: Option<&Path>) {
+        if let Some(p) = key_path {
+            push_key_hist(&mut self.age_key_hist, p);
+        }
+        let mut add = key_hist_kv("age_pub", &self.age_pub_hist);
+        add.extend(key_hist_kv("age_key", &self.age_key_hist));
+        self.merge_settings_kv(&["age_pub", "age_key"], add);
     }
 
     /// F9 Tools menu: ask before deleting tc's files in the config directory.
@@ -220,6 +256,8 @@ impl App {
                 (self.hotlist_file, self.connections_file) = (None, None);
                 self.popular_file = None;
                 (self.history_file, self.config_dir) = (None, None);
+                self.age_pub_hist.clear();
+                self.age_key_hist.clear();
                 Mode::Message(format!(
                     "Deleted {n} file(s) in {}. Nothing is saved until tc restarts.",
                     dir.display()
@@ -228,6 +266,24 @@ impl App {
             Err(e) => Mode::error(format!("Cannot delete config files: {e}")),
         };
     }
+}
+
+pub(super) fn push_key_hist(hist: &mut Vec<PathBuf>, path: &Path) {
+    if path.as_os_str().is_empty() {
+        return;
+    }
+    hist.retain(|p| p != path);
+    hist.push(path.to_owned());
+    if hist.len() > AGE_KEY_HISTORY {
+        hist.drain(..hist.len() - AGE_KEY_HISTORY);
+    }
+}
+
+fn key_hist_kv(key: &str, paths: &[PathBuf]) -> Vec<(String, OsString)> {
+    paths
+        .iter()
+        .map(|p| (key.to_owned(), p.as_os_str().to_owned()))
+        .collect()
 }
 
 /// A rename-history line from before the Regex label: its regex flag under the new label, and a
@@ -255,6 +311,8 @@ mod tests {
     use crate::{KeyCode, KeyEvent, KeyModifiers};
     use tc_core::panel::Panel;
     use tc_core::settings;
+
+    use std::path::Path;
 
     use super::super::tools::find::F_NAME;
     use super::super::{
@@ -444,7 +502,7 @@ mod tests {
         )
         .unwrap();
 
-        a.remember_pack_format(".tar.xz");
+        a.remember_pack_settings(".tar.xz", None);
         let kv = settings::load(&file).unwrap();
         let pf: Vec<_> = kv.iter().filter(|(k, _)| k == "pack_format").collect();
         assert_eq!(pf.len(), 1);
@@ -482,7 +540,7 @@ mod tests {
         // after "Delete config files" (config_dir None): memory updated, disk untouched
         let before = std::fs::read(&file).unwrap();
         a.config_dir = None;
-        a.remember_pack_format(".xz");
+        a.remember_pack_settings(".xz", None);
         assert_eq!(a.pack_format, ".xz");
         assert_eq!(std::fs::read(&file).unwrap(), before);
     }
@@ -496,9 +554,162 @@ mod tests {
         let file = dir.join("settings");
         // a directory named `settings` makes load fail with an IO error
         std::fs::create_dir(&file).unwrap();
-        a.remember_pack_format(".gz");
+        a.remember_pack_settings(".gz", None);
         assert_eq!(a.pack_format, ".gz");
         assert!(a.note.starts_with("Cannot read settings"), "{}", a.note);
         assert!(file.is_dir());
+    }
+
+    #[test]
+    fn push_key_hist_dedups_caps_and_skips_empty() {
+        let mut h: Vec<PathBuf> = Vec::new();
+        super::push_key_hist(&mut h, Path::new(""));
+        assert!(h.is_empty());
+        for i in 0..12 {
+            super::push_key_hist(&mut h, Path::new(&format!("/k/{i}")));
+        }
+        assert_eq!(h.len(), 10);
+        assert_eq!(
+            h.first().map(|p| p.as_os_str().to_str().unwrap()),
+            Some("/k/2")
+        );
+        assert_eq!(
+            h.last().map(|p| p.as_os_str().to_str().unwrap()),
+            Some("/k/11")
+        );
+        // reusing an old path moves it to newest without duplicating
+        super::push_key_hist(&mut h, Path::new("/k/3"));
+        assert_eq!(h.len(), 10);
+        assert_eq!(
+            h.last().map(|p| p.as_os_str().to_str().unwrap()),
+            Some("/k/3")
+        );
+        assert_eq!(h.iter().filter(|p| p.as_os_str() == "/k/3").count(), 1);
+    }
+
+    fn kv_vals(kv: &[(String, std::ffi::OsString)], key: &str) -> Vec<PathBuf> {
+        kv.iter()
+            .filter(|(k, _)| k == key)
+            .map(|(_, v)| PathBuf::from(v))
+            .collect()
+    }
+
+    #[test]
+    fn age_histories_persist_immediately_and_in_session_without_duplicates() {
+        let tmp = tempfile::tempdir().unwrap();
+        let mut a = app(tmp.path());
+        let file = tmp.path().join("cfg/settings");
+        settings::save(
+            &file,
+            &[
+                ("zoom".to_owned(), "1.4".into()),
+                ("foreign_key".to_owned(), "keep".into()),
+                ("pack_format".to_owned(), ".tar.xz".into()),
+            ],
+        )
+        .unwrap();
+
+        let eq_path = tmp.path().join("a=b/keys.pub");
+        a.remember_pack_settings(".tar.gz", Some(&eq_path));
+        a.remember_age_keys(Some(Path::new("/keys/one.key")));
+        // duplicate confirm moves to newest without adding a second entry
+        a.remember_age_keys(Some(Path::new("/keys/two.key")));
+        a.remember_age_keys(Some(Path::new("/keys/one.key")));
+
+        let kv = settings::load(&file).unwrap();
+        assert_eq!(kv_vals(&kv, "age_pub"), vec![eq_path.clone()]);
+        assert_eq!(
+            kv_vals(&kv, "age_key"),
+            vec![
+                PathBuf::from("/keys/two.key"),
+                PathBuf::from("/keys/one.key")
+            ]
+        );
+        // foreign keys and pack_format untouched by remember_age_keys
+        assert!(kv.iter().any(|(k, v)| k == "foreign_key" && v == "keep"));
+        assert!(kv.iter().any(|(k, v)| k == "zoom" && v == "1.4"));
+        assert_eq!(a.pack_format, ".tar.gz");
+        assert!(kv.iter().any(|(k, v)| k == "pack_format" && v == ".tar.gz"));
+
+        // cap 10 on immediate write too
+        for i in 0..12 {
+            a.remember_age_keys(Some(Path::new(&format!("/keys/h{i}.key"))));
+        }
+        assert_eq!(a.age_key_hist.len(), 10);
+        assert_eq!(
+            kv_vals(&settings::load(&file).unwrap(), "age_key").len(),
+            10
+        );
+
+        // quitting (save_session) rewrites settings from session(): must not drop or duplicate
+        let before_quit = kv_vals(&settings::load(&file).unwrap(), "age_key");
+        a.save_session().unwrap();
+        let saved = settings::load(&file).unwrap();
+        assert_eq!(kv_vals(&saved, "age_key"), before_quit);
+        assert_eq!(kv_vals(&saved, "age_pub"), vec![eq_path.clone()]);
+
+        let mut b = app(tmp.path());
+        b.restore_session(&saved);
+        assert_eq!(b.age_key_hist, a.age_key_hist);
+        assert_eq!(b.age_pub_hist, a.age_pub_hist);
+        assert_eq!(b.pack_format, ".tar.gz");
+
+        // restore_session on kv with duplicates and >10 entries dedups and caps
+        let mut messy: Vec<(String, std::ffi::OsString)> = (0..12)
+            .map(|i| ("age_key".to_owned(), format!("/m/{i}").into()))
+            .collect();
+        messy.push(("age_key".to_owned(), "/m/5".into()));
+        messy.push(("age_key".to_owned(), "".into()));
+        b.restore_session(&messy);
+        assert_eq!(b.age_key_hist.len(), 10);
+        assert_eq!(b.age_key_hist.last(), Some(&PathBuf::from("/m/5")));
+        assert_eq!(b.age_pub_hist, Vec::<PathBuf>::new());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn age_histories_non_utf8_paths_roundtrip() {
+        use std::os::unix::ffi::OsStringExt;
+        let tmp = tempfile::tempdir().unwrap();
+        let mut a = app(tmp.path());
+        let weird = PathBuf::from(std::ffi::OsString::from_vec(b"/tmp/key-\xff.pub".to_vec()));
+        a.remember_pack_settings(".tar.xz", Some(&weird));
+        a.remember_age_keys(Some(&weird));
+        let kv = settings::load(&tmp.path().join("cfg/settings")).unwrap();
+        assert_eq!(kv_vals(&kv, "age_pub"), vec![weird.clone()]);
+        assert_eq!(kv_vals(&kv, "age_key"), vec![weird.clone()]);
+
+        a.save_session().unwrap();
+        let kv2 = settings::load(&tmp.path().join("cfg/settings")).unwrap();
+        let mut b = app(tmp.path());
+        b.restore_session(&kv2);
+        assert_eq!(b.age_pub_hist, vec![weird.clone()]);
+        assert_eq!(b.age_key_hist, vec![weird]);
+    }
+
+    #[test]
+    fn age_histories_unreadable_settings_and_reset_clear() {
+        let tmp = tempfile::tempdir().unwrap();
+        let mut a = app(tmp.path());
+        a.remember_pack_settings(".zip", Some(Path::new("/pub/a.pub")));
+        a.remember_age_keys(Some(Path::new("/key/a.key")));
+
+        let dir = tmp.path().join("cfg");
+        let file = dir.join("settings");
+        std::fs::remove_file(&file).unwrap();
+        std::fs::create_dir(&file).unwrap();
+        a.remember_age_keys(Some(Path::new("/key/b.key")));
+        assert!(a.note.starts_with("Cannot read settings"), "{}", a.note);
+        assert!(file.is_dir());
+        assert_eq!(a.age_key_hist.len(), 2, "memory history still updated");
+
+        // reset (y) clears in-memory age histories too so a later config cannot re-save them
+        std::fs::remove_dir(&file).unwrap();
+        a.mode = crate::app::Mode::Normal;
+        a.ask_reset_config();
+        a.reset_config_key(KeyCode::Char('y'), dir);
+        assert!(a.age_pub_hist.is_empty());
+        assert!(a.age_key_hist.is_empty());
+        assert!(a.config_dir.is_none());
     }
 }

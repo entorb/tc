@@ -9,6 +9,7 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::time::SystemTime;
 
+use super::age::read_recipients;
 use super::{Codec, Format, err};
 use crate::ops::is_special;
 use crate::{Error, Result, io_err};
@@ -39,12 +40,14 @@ impl<R: Read> Read for Feed<'_, R> {
 }
 
 /// What to pack and how to compress it. `level`: zip `0` stores, `1..=9` deflate; gzip `0..=9`;
-/// bzip2 `1..=9`; xz preset `0..=9` (`extreme` adds `-e`); ignored for uncompressed tar.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+/// bzip2 `1..=9`; xz preset `0..=9` (`extreme` adds `-e`); ignored for uncompressed tar and
+/// `Format::SingleAge`. `age_pub` is the recipient key file for the age formats.
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct PackOptions {
     pub format: Format,
     pub level: u32,
     pub extreme: bool,
+    pub age_pub: Option<PathBuf>,
 }
 
 impl Default for PackOptions {
@@ -53,6 +56,7 @@ impl Default for PackOptions {
             format: Format::Zip,
             level: 6,
             extreme: false,
+            age_pub: None,
         }
     }
 }
@@ -85,7 +89,8 @@ fn xz_options(level: u32, extreme: bool) -> lzma_rust2::XzOptions {
 fn level_valid(format: Format, level: u32) -> bool {
     let codec = match format {
         Format::Zip => return level <= 9,
-        Format::Tar(c) | Format::Single(c) => c,
+        Format::SingleAge => return true,
+        Format::Tar(c) | Format::Single(c) | Format::TarAge(c) => c,
     };
     match codec {
         Codec::None => true,
@@ -95,7 +100,7 @@ fn level_valid(format: Format, level: u32) -> bool {
 }
 
 impl<W: Write> Enc<W> {
-    fn new(c: Codec, w: W, opts: PackOptions) -> Result<Self> {
+    fn new(c: Codec, w: W, opts: &PackOptions) -> Result<Self> {
         Ok(match c {
             Codec::None => Self::None(w),
             Codec::Gz => Self::Gz(flate2::write::GzEncoder::new(
@@ -164,6 +169,14 @@ pub fn pack(
     if fs::symlink_metadata(target).is_ok() {
         return Err(err(format!("{} exists", target.display())));
     }
+    let recipients = if opts.format.is_age() {
+        match &opts.age_pub {
+            Some(p) => read_recipients(p)?,
+            None => return Err(err("public key file required")),
+        }
+    } else {
+        Vec::new()
+    };
     let dir = match target.parent() {
         Some(d) if !d.as_os_str().is_empty() => d,
         _ => Path::new("."),
@@ -184,14 +197,21 @@ pub fn pack(
     let out = BufWriter::new(tmp.as_file().try_clone().map_err(io_err(tmp.path()))?);
     let res = match opts.format {
         Format::Zip => write_zip(&items, out, opts.level, progress, cancel),
-        Format::Tar(c) => write_tar(&items, Enc::new(c, out, opts)?, progress, cancel),
+        Format::Tar(c) => write_tar(&items, Enc::new(c, out, &opts)?, progress, cancel).map(|_| ()),
+        Format::TarAge(c) => write_tar_age(&items, out, c, &opts, &recipients, progress, cancel),
         Format::Single(c) => match items.as_slice() {
             [one] if one.meta.is_file() => {
-                write_single(one, Enc::new(c, out, opts)?, progress, cancel)
+                write_single(one, Enc::new(c, out, &opts)?, progress, cancel).map(|_| ())
             }
             _ => Err(err(
                 "compresses one file only: use .tar.gz etc. for several",
             )),
+        },
+        Format::SingleAge => match items.as_slice() {
+            [one] if one.meta.is_file() => {
+                write_single_age(one, out, &recipients, progress, cancel)
+            }
+            _ => Err(err("age single-file format packs one regular file only")),
         },
     };
     if cancel.load(Ordering::Relaxed) {
@@ -346,7 +366,7 @@ fn write_tar<W: Write>(
     out: Enc<W>,
     progress: &AtomicU64,
     cancel: &AtomicBool,
-) -> Result<()> {
+) -> Result<W> {
     let mut b = tar::Builder::new(out);
     b.follow_symlinks(false);
     for it in items {
@@ -369,7 +389,8 @@ fn write_tar<W: Write>(
         res.map_err(io_err(&it.path))?;
     }
     let mut w = b.into_inner().map_err(err)?.finish()?;
-    w.flush().map_err(err)
+    w.flush().map_err(err)?;
+    Ok(w)
 }
 
 fn write_single<W: Write>(
@@ -377,9 +398,55 @@ fn write_single<W: Write>(
     mut out: Enc<W>,
     progress: &AtomicU64,
     cancel: &AtomicBool,
-) -> Result<()> {
+) -> Result<W> {
     io::copy(&mut feed(&it.path, progress, cancel)?, &mut out).map_err(io_err(&it.path))?;
-    out.finish()?.flush().map_err(err)
+    let mut w = out.finish()?;
+    w.flush().map_err(err)?;
+    Ok(w)
+}
+
+type Recipients = Vec<Box<dyn ::age::Recipient + Send>>;
+type AgeOut = ::age::stream::StreamWriter<BufWriter<File>>;
+
+fn age_writer(out: BufWriter<File>, recipients: &Recipients) -> Result<AgeOut> {
+    ::age::Encryptor::with_recipients(
+        recipients
+            .iter()
+            .map(|r| r.as_ref() as &dyn ::age::Recipient),
+    )
+    .map_err(err)?
+    .wrap_output(out)
+    .map_err(err)
+}
+
+/// age `StreamWriter` drop does NOT write the final chunk: only `finish()` makes the file
+/// decryptable, so finish age (and flush the inner writer) before publishing `target`.
+fn write_tar_age(
+    items: &[Item],
+    out: BufWriter<File>,
+    codec: Codec,
+    opts: &PackOptions,
+    recipients: &Recipients,
+    progress: &AtomicU64,
+    cancel: &AtomicBool,
+) -> Result<()> {
+    let age_w = age_writer(out, recipients)?;
+    let inner = write_tar(items, Enc::new(codec, age_w, opts)?, progress, cancel)?;
+    let mut out = inner.finish().map_err(err)?;
+    out.flush().map_err(err)
+}
+
+fn write_single_age(
+    it: &Item,
+    out: BufWriter<File>,
+    recipients: &Recipients,
+    progress: &AtomicU64,
+    cancel: &AtomicBool,
+) -> Result<()> {
+    let mut age_w = age_writer(out, recipients)?;
+    io::copy(&mut feed(&it.path, progress, cancel)?, &mut age_w).map_err(io_err(&it.path))?;
+    let mut out = age_w.finish().map_err(err)?;
+    out.flush().map_err(err)
 }
 
 #[cfg(test)]
@@ -621,6 +688,7 @@ mod tests {
                     format: Format::Zip,
                     level,
                     extreme: false,
+                    ..PackOptions::default()
                 },
             );
             assert_eq!(fs::read(out.join("d/e/deep.txt")).unwrap(), b"deep");
@@ -660,6 +728,7 @@ mod tests {
                         format: fmt,
                         level,
                         extreme: false,
+                        ..PackOptions::default()
                     },
                 );
                 let inner = if fmt == Format::Single(Codec::Gz) {
@@ -691,6 +760,7 @@ mod tests {
                         format: fmt,
                         level,
                         extreme: false,
+                        ..PackOptions::default()
                     },
                 );
                 if single {
@@ -709,6 +779,7 @@ mod tests {
                 format: Format::Tar(Codec::Xz),
                 level: 9,
                 extreme: true,
+                ..PackOptions::default()
             },
         );
         assert_eq!(fs::read(out.join("d/e/deep.txt")).unwrap(), b"deep");
@@ -720,6 +791,7 @@ mod tests {
                 format: Format::Single(Codec::Xz),
                 level: 9,
                 extreme: true,
+                ..PackOptions::default()
             },
         );
         assert_eq!(fs::read(out.join("x9e")).unwrap(), content);
@@ -752,7 +824,8 @@ mod tests {
                     PackOptions {
                         format,
                         level,
-                        extreme: false
+                        extreme: false,
+                        ..PackOptions::default()
                     },
                     &p,
                     &c
@@ -785,6 +858,7 @@ mod tests {
                 format: Format::Single(Codec::Gz),
                 level: 6,
                 extreme: false,
+                ..PackOptions::default()
             },
             &p,
             &c,

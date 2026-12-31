@@ -124,6 +124,7 @@ impl Mode {
             Mode::Settings(f) => text_row(&mut f.rows, f.focus),
             Mode::Props(f) => text_row(&mut f.rows, f.focus),
             Mode::Pack(f) => f.line_mut(),
+            Mode::AgeKey(f) => f.line_mut(),
             Mode::BookmarkEdit(f) => f.line_mut(),
             Mode::Filter(f) => text_row(&mut f.rows, f.focus),
             Mode::ConnEdit(f) => text_row(&mut f.rows, f.focus),

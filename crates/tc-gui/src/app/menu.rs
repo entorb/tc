@@ -93,11 +93,13 @@ pub(super) const FORM_FOOTER: [(&str, KeyCode, KeyModifiers); 3] = [
     CLOSE,
 ];
 
-pub(super) const PACK_FOOTER: [(&str, KeyCode, KeyModifiers); 3] = [
-    HELP,
-    ("Enter Pack", KeyCode::Enter, KeyModifiers::NONE),
-    CLOSE,
-];
+pub(super) const PACK_FOOTER: [(&str, KeyCode, KeyModifiers); 3] = [HELP, f("F4 Pack", 4), CLOSE];
+
+pub(super) const AGE_OPEN_FOOTER: [(&str, KeyCode, KeyModifiers); 3] =
+    [HELP, f("F4 Open", 4), CLOSE];
+
+pub(super) const AGE_UNPACK_FOOTER: [(&str, KeyCode, KeyModifiers); 3] =
+    [HELP, f("F4 Unpack", 4), CLOSE];
 
 /// Multi-rename: F2-F6 show the tabs, F10 runs it (and closes), F9 cancels.
 pub(super) const RENAME_FOOTER: [(&str, KeyCode, KeyModifiers); 8] = [
@@ -541,6 +543,7 @@ impl App {
                         | Mode::Settings(_)
                         | Mode::Props(_)
                         | Mode::Pack(_)
+                        | Mode::AgeKey(_)
                 ))
     }
 
@@ -560,7 +563,9 @@ impl App {
         if mods == KeyModifiers::NONE || mods == KeyModifiers::SHIFT {
             return self.base_panel_footer_enabled(code, mods == KeyModifiers::SHIFT);
         }
-        if mods == KeyModifiers::ALT && matches!(code, KeyCode::F(5 | 6)) {
+        let alt_unpack = (mods == KeyModifiers::ALT && matches!(code, KeyCode::F(5 | 6)))
+            || (mods == KeyModifiers::ALT.union(KeyModifiers::SHIFT) && code == KeyCode::F(6));
+        if alt_unpack {
             let panel = &self.panels[self.active];
             return panel.remote().is_none() && panel.archive().is_none();
         }
@@ -610,6 +615,8 @@ impl App {
             Mode::MultiRename(_) => &RENAME_FOOTER,
             Mode::Props(_) => &FORM_FOOTER,
             Mode::Pack(_) => &PACK_FOOTER,
+            Mode::AgeKey(f) if f.is_open() => &AGE_OPEN_FOOTER,
+            Mode::AgeKey(_) => &AGE_UNPACK_FOOTER,
             Mode::Settings(_) => &SETTINGS_FOOTER,
             Mode::Ncdu(_) => &NCDU_FOOTER,
             Mode::Cmd(_) if self.ncdu.is_some() => &NCDU_FOOTER,

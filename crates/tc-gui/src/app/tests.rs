@@ -1,6 +1,6 @@
 use super::menu::{
-    DB_FOOTER, EDIT_FOOTER, FIND_FORM_FOOTER, FORM_FOOTER, FOUND_FOOTER, Footer, PACK_FOOTER,
-    RENAME_FOOTER, SETTINGS_FOOTER, SYNC_FOOTER, VIEW_FOOTER,
+    AGE_OPEN_FOOTER, AGE_UNPACK_FOOTER, DB_FOOTER, EDIT_FOOTER, FIND_FORM_FOOTER, FORM_FOOTER,
+    FOUND_FOOTER, Footer, PACK_FOOTER, RENAME_FOOTER, SETTINGS_FOOTER, SYNC_FOOTER, VIEW_FOOTER,
 };
 use super::*;
 use crate::KeyModifiers;
@@ -130,7 +130,7 @@ fn f10_quits_letters_start_quick_search() {
 
 #[test]
 fn footer_keys_are_documented_in_their_help() {
-    let screens: [(&Footer, &[&str]); 13] = [
+    let screens: [(&Footer, &[&str]); 15] = [
         (&DB_FOOTER, &[fmt::HELP_DB]),
         (&RENAME_FOOTER, &[fmt::HELP_RENAME]),
         (&FOOTER, &[fmt::HELP_MAIN]),
@@ -141,6 +141,8 @@ fn footer_keys_are_documented_in_their_help() {
         (&FIND_FORM_FOOTER, &[fmt::HELP_FIND_FORM]),
         (&FORM_FOOTER, &[fmt::HELP_RENAME, fmt::HELP_PROPS]),
         (&PACK_FOOTER, &[fmt::HELP_PACK]),
+        (&AGE_OPEN_FOOTER, &[fmt::HELP_AGE_KEY]),
+        (&AGE_UNPACK_FOOTER, &[fmt::HELP_AGE_KEY]),
         (&SETTINGS_FOOTER, &[fmt::HELP_SETTINGS]),
         (&NCDU_FOOTER, &[fmt::HELP_NCDU]),
         (&TOP_FOOTER, &[fmt::HELP_TOP]),
@@ -303,6 +305,7 @@ fn modifier_footer_enabled_uses_modifier_class() {
     // Ctrl+F5 sorts (works in and out of archives), never a Copy/Move rule
     assert!(app.footer_enabled(KeyCode::F(5), KeyModifiers::CONTROL));
     assert!(app.footer_enabled(KeyCode::F(5), KeyModifiers::ALT));
+    assert!(app.footer_enabled(KeyCode::F(6), KeyModifiers::ALT.union(KeyModifiers::SHIFT)));
     key(&mut app, KeyCode::Down); // a.zip
     key(&mut app, KeyCode::Enter);
     wait(&mut app);
@@ -311,6 +314,7 @@ fn modifier_footer_enabled_uses_modifier_class() {
     assert!(app.footer_enabled(KeyCode::F(5), KeyModifiers::NONE)); // plain F5 -> right panel still local
     assert!(!app.footer_enabled(KeyCode::F(5), KeyModifiers::ALT)); // Alt+F5 pack refuses archive panel
     assert!(!app.footer_enabled(KeyCode::F(6), KeyModifiers::ALT));
+    assert!(!app.footer_enabled(KeyCode::F(6), KeyModifiers::ALT.union(KeyModifiers::SHIFT)));
 }
 
 #[test]

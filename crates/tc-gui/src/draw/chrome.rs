@@ -173,12 +173,15 @@ pub(super) fn footer(ui: &mut Ui, app: &mut App) {
             .layout(egui::Layout::left_to_right(egui::Align::Center)),
     );
     row.shrink_clip_rect(rect);
+    let state_id = ui.scope_id().with("mod_footer_scroll");
     if bar == ModBar::Normal {
+        // record Normal so the next modifier bar does not restore a pre-Normal scroll offset
+        ui.ctx()
+            .data_mut(|d| d.insert_temp(state_id, (ModBar::Normal, 0.0_f32, 0.0_f32)));
         footer_buttons(&mut row, app, items, help, false);
     } else {
         // egui routes Ctrl+wheel to zoom and vertical wheel away from horizontal bars, so apply
         // raw wheel deltas ourselves. Offset resets per bar; `AlwaysHidden` reserves `row_h`.
-        let state_id = ui.scope_id().with("mod_footer_scroll");
         let (prev_bar, prev_x, prev_max_x) = ui
             .ctx()
             .data(|d| d.get_temp(state_id))

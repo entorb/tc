@@ -21,7 +21,8 @@ Ctrl+P          PROCESSES (like btop / task manager), of the
 == Navigation ==
 Tab             switch panel
 Enter           open directory, archive or file (default app;
-                .log .csv .tsv .db .sqlite .sqlite3: tc's viewer)
+                .log .csv .tsv .db .sqlite .sqlite3: tc's viewer;
+                .age archives ask for identity key first)
 Backspace       parent directory
 Left            parent directory
 Right           open directory or archive
@@ -189,16 +190,22 @@ Alt+F5          pack marked entries (else the cursor one) in
                 the other panel's), type dropdown (zip, xz, tar.xz,
                 tar, tar.gz, tar.bz2, gz, bz2; gz / bz2 / xz take
                 one file only and are hidden otherwise), level
-                dropdown where supported; last type remembered;
-                symlinks stored as links, devices / FIFOs skipped,
-                non-UTF-8 names refused; never replaces a file;
-                local panels only
+                dropdown where supported; Encrypt with age check
+                box narrows Type to tar.gz / tar.xz (and none for
+                one file -> .age), suffixes .tar.gz.age, .tar.xz.age,
+                .age, and takes a public key file (F2 Browse, Ctrl+Up
+                / Ctrl+Down or ⏷ history); last inner type remem-
+                bered (age starts unchecked); never replaces a
+                file; local panels only
 Alt+F6          unpack marked archives (else the cursor one) into
                 a directory, by default the other panel's; refuses
-                when a top-level name exists there; links skipped
+                when a top-level name exists there; links skipped;
+                if any .age archive is marked, one identity key
+                dialog first (key + Folder together)
 Alt+Shift+F6    unpack each marked archive into a new directory
                 beside it, named without the ending (logs.tar.gz:
-                logs/); no question; refuses as Alt+F6
+                logs/); no question except identity key when any
+                marked archive is .age; refuses as Alt+F6
 Alt+Enter       properties of marked entries, else the cursor
                 entry (F9 File): Unix mode, owner, group;
                 elsewhere read-only; local panels only
@@ -341,15 +348,21 @@ Enter           apply; stops at the first error, what was done
 Esc / F10       close";
 pub const HELP_PACK: &str = "\
 == Fields ==
-Tab / Shift+Tab next / previous field (Up / Down too); skips
-                Compression when Type is tar
+Tab / Shift+Tab  next / previous visible field (Up / Down too);
+                skips Compression on tar and age none, and Public
+                key when Encrypt with age is off
 Left/Right      previous / next choice on Type or Compression;
-                move caret in File name and Folder
-Space           next choice on Type or Compression (types a
-                space in File name and Folder)
-Click           a label focuses its field (Type / Compression
-                label cycles); dropdown picks a choice; buttons
-                run Pack / Cancel like Enter / Esc
+                toggle Encrypt with age; move caret in text fields
+Space           next choice on Type or Compression, toggle Encrypt
+                with age, type a space in text fields
+F2              on Public key row: open native file picker
+Ctrl+Down       on Public key row: next older path from key history
+Ctrl+Up         on Public key row: next newer path from key history
+Click           a label focuses its field (Encrypt with age label
+                toggles, Type / Compression labels cycle); dropdown
+                picks a choice; Browse (F2) opens the file picker;
+                ⏷ lists earlier public key paths; buttons run Pack /
+                Cancel like Enter / Esc
 
 == Options ==
 Type: zip, xz, tar.xz, tar, tar.gz, tar.bz2, gz, bz2. xz, gz and
@@ -362,27 +375,99 @@ Compression levels (default marked, level 6):
 - bz2: -1, -6 (default), -9 (levels 1 to 9, no 0)
 - xz: -0, -6 (default), -9, -9e (preset 9 with extreme settings)
 - tar: uncompressed, no Compression row
+Encrypt with age: narrows Type to tar.gz and tar.xz (suffixes
+.tar.gz.age and .tar.xz.age, Compression row shown with the same
+gz / xz levels and defaults); for one regular file also none
+(suffix .age, raw age file without tar or compression wrapper,
+no Compression row). A Type not allowed with age switches to
+tar.gz; unchecking age from none switches Type to zip. Inner
+Type is kept across toggling age while allowed. Single none
+auto name is the full file name (report.txt -> report.txt.age,
+inner entry report.txt) and reverts to report when leaving none
+if not manually edited.
+Public key file: existing plain text file with one or more public
+keys (age1... classic X25519 or age1pq... post-quantum), one per
+line; '#' comments and blank lines are skipped. Mixing classic
+age1 and post-quantum age1pq recipients in one file is refused
+by age; put one kind per .pub file. Picked with Browse (F2) or
+F2 on the row, or typed/pasted; checked before packing starts.
+pack_format in settings remembers the inner Type suffix (age
+none remembers zip); Encrypt with age starts unchecked. Up to 10
+recent public key paths are saved in settings (age_pub lines,
+oldest first on disk, newest prefilled) on Pack only; key file
+contents are never stored. Cancel / Esc saves nothing.
 File name: name without archive ending; the chosen suffix is
-shown right of the field and appended.
-A known archive ending typed in File name is stripped once;
-'/' and '\\' are refused, as are empty names and '.' or '..'.
+shown right of the field and appended. A known archive ending
+typed in File name is stripped once (in age none only a typed
+.age is stripped, so backup.zip keeps backup.zip.age); '/' and
+'\\' are refused, as are empty names and '.' or '..'. A name
+that would reopen as a different format (like a.tar.gz.age for
+age none, or a.tar.gz for single gz) is refused inline.
 Folder: starts at the other panel's directory when that is a
 local folder, else this panel's. A relative Folder is taken
 relative to this panel's directory, an absolute one as is; it
 must be an existing local directory.
-On Pack the chosen type suffix is saved to settings at once
-(cancel keeps the previous one); next Alt+F5 preselects it when
-allowed for the selection, else zip.
 
 == Run ==
-The archive is never written over an existing file: an existing
-target is refused with an inline error and nothing is written.
-Format comes from Type, not the file name; symlinks are stored
-as links, devices and FIFOs skipped, non-UTF-8 names refused.
-Local panels only. Packing runs in a worker (Esc cancels it).
+Folder, an existing target and the public key file are checked in
+a worker before packing (Esc there returns here with nothing
+written or saved). The archive is never written over an existing
+file: an existing target is refused with an inline error and
+nothing is written. Format comes from Type and the age checkbox,
+not the file name; age output is binary (armored files are read
+on decrypt); sources are never deleted; symlinks stored as links,
+devices and FIFOs skipped, non-UTF-8 names refused. Local panels
+only. Packing runs in a worker through a .tc-tmp-* temp file (Esc
+cancels it and removes the partial file).
 
-Enter           pack into the new archive; errors show inline
+F4 / Enter      pack into the new archive; errors show inline
 Esc / F10       cancel";
+pub const HELP_AGE_KEY: &str = "\
+== Fields ==
+Tab / Shift+Tab  move between Identity key and Folder (Folder
+                shown only on Alt+F6); Up / Down move too
+F2              on Identity key row: open native file picker
+Ctrl+Down       on Identity key row: next older key path from
+                history
+Ctrl+Up         on Identity key row: next newer key path from
+                history
+Click           a label focuses its row; Browse (F2) opens the
+                file picker; ⏷ lists earlier identity key paths;
+                buttons run Open / Unpack / Cancel
+
+== Key ==
+Unencrypted native age identity file with AGE-SECRET-KEY-1...
+(classic X25519) and/or AGE-SECRET-KEY-PQ-... (post-quantum) lines;
+'#' comments and blank lines skipped, multiple keys per file
+allowed (any key matching the archive works). Passphrase-
+protected keys, 'age -p' passphrase archives, SSH keys and
+plugins are not supported. Binary and ASCII-armored age files
+are both read automatically.
+Prefilled from the newest saved identity key path. On OK the key
+is checked against the header of every .age archive in the batch
+before anything is opened, unpacked or written: a missing key
+file, bad key line or wrong key for any archive shows an inline
+error here (and nothing happens). Up to 10 identity key paths are
+saved to settings (age_key lines) on OK only; key contents are
+never stored. Esc / F10 / Cancel save nothing.
+
+== Run ==
+Open (F4, Enter, Right or double-click in a panel): opens the .age
+archive in a read-only panel after the key check; view entries
+with F3/F4 and copy out with F5 (Ctrl+R inside the panel does not
+ask again; Backspace on .. leaves the archive to the real folder).
+Unpack (Alt+F6): unpacks all marked archives (plain ones too) into
+Folder (relative to this panel's directory, absolute as is; a
+missing folder is created). Unpack (Alt+Shift+F6): unpacks each
+into a new folder beside it named after the archive without its
+age / tar ending (notes.txt.age -> notes.txt/notes.txt). Unpack
+works on local panels only. Refuses
+when a top-level name already exists there: never overwrites or
+merges like tar xzf -; links are not extracted; source archives
+and source files are never deleted.
+
+F4 / Enter      open .age archive in a panel, or unpack into Folder
+Esc / F10       close";
 pub const HELP_FIND_FORM: &str = "\
 == Tabs ==
 F2 F3 F4 F5     show tab 1 to 4 (Name, Content, Folders,
@@ -879,6 +964,7 @@ pub fn help(mode: &Mode) -> (&'static str, &'static str) {
         Mode::Settings(_) => ("Help: settings", HELP_SETTINGS),
         Mode::Props(_) => ("Help: properties", HELP_PROPS),
         Mode::Pack(_) => ("Help: pack", HELP_PACK),
+        Mode::AgeKey(_) => ("Help: decrypt age", HELP_AGE_KEY),
         Mode::Found(_) => ("Help: found files", HELP_FOUND),
         Mode::Db(_) => ("Help: SQLite browser", HELP_DB),
         Mode::MultiRename(_) => ("Help: multi-rename", HELP_RENAME),
@@ -992,11 +1078,24 @@ pub fn key_help(help: &str, label: &str) -> String {
 
 #[cfg(test)]
 mod tests {
-    use super::{HELP_EDIT, HELP_MAIN, HELP_VIEW, HelpLine, help_filter, help_line, key_help};
+    use super::{
+        HELP_AGE_KEY, HELP_EDIT, HELP_MAIN, HELP_PACK, HELP_VIEW, HelpLine, help_filter, help_line,
+        key_help,
+    };
 
     #[test]
     fn help_lines_split_and_filter_by_entry() {
         assert_eq!(help_line("== Move =="), HelpLine::Section("Move"));
+        for h in [HELP_PACK, HELP_AGE_KEY] {
+            let l = h
+                .lines()
+                .find(|l| l.starts_with("Tab / Shift+Tab"))
+                .unwrap();
+            assert!(
+                matches!(help_line(l), HelpLine::Entry("Tab / Shift+Tab", _)),
+                "{l}"
+            );
+        }
         assert_eq!(
             help_line("Ctrl+B          bookmarks"),
             HelpLine::Entry("Ctrl+B", "bookmarks")

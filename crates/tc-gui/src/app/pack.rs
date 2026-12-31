@@ -1,9 +1,9 @@
-//! Alt+F5 pack dialog (name, type, compression level, folder), Alt+F6 unpack archives;
-//! local panels only.
+//! Alt+F5 pack dialog (name, type, folder, compression level, age encryption, key), Alt+F6
+//! unpack archives; local panels only.
 
 use super::widgets::{edit_key, step_focus};
-use super::{App, Done, Mode, Op};
-use crate::{KeyCode, KeyEvent};
+use super::{AgeKeyPurpose, App, Done, Mode, Op, history_step, is_age_path};
+use crate::{KeyCode, KeyEvent, KeyModifiers};
 use std::ffi::{OsStr, OsString};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::AtomicU64;
@@ -19,7 +19,7 @@ struct PackType {
     single_file: bool,
 }
 
-const ALL_TYPES: [PackType; 8] = [
+const ALL_TYPES: [PackType; 9] = [
     PackType {
         label: "zip",
         suffix: ".zip",
@@ -68,6 +68,12 @@ const ALL_TYPES: [PackType; 8] = [
         format: Format::Single(Codec::Bz2),
         single_file: true,
     },
+    PackType {
+        label: "none",
+        suffix: "",
+        format: Format::Single(Codec::None),
+        single_file: true,
+    },
 ];
 
 const fn multi_indices() -> [usize; 5] {
@@ -95,8 +101,12 @@ const fn label_array<const N: usize>(indices: &[usize; N]) -> [&'static str; N] 
 
 const ALL_INDICES: [usize; 8] = [0, 1, 2, 3, 4, 5, 6, 7];
 const MULTI_INDICES: [usize; 5] = multi_indices();
+const AGE_MULTI_INDICES: [usize; 2] = [4, 2]; // tar.gz, tar.xz
+const AGE_SINGLE_INDICES: [usize; 3] = [4, 2, 8]; // tar.gz, tar.xz, none
 const TYPE_LABELS: [&str; 8] = label_array(&ALL_INDICES);
 const MULTI_TYPE_LABELS: [&str; 5] = label_array(&MULTI_INDICES);
+const AGE_MULTI_TYPE_LABELS: [&str; 2] = label_array(&AGE_MULTI_INDICES);
+const AGE_SINGLE_TYPE_LABELS: [&str; 3] = label_array(&AGE_SINGLE_INDICES);
 
 const ZIP_LEVEL_LABELS: &[&str] = &["-0 (store)", "-1", "-6 (default)", "-9 (max)"];
 const ZIP_LEVEL_VALS: &[u32] = &[0, 1, 6, 9];
@@ -112,16 +122,19 @@ const XZ_LEVEL_EXTREME: &[bool] = &[false, false, false, true];
 fn level_table(f: Format) -> Option<(&'static [&'static str], &'static [u32], usize)> {
     match f {
         Format::Zip => Some((ZIP_LEVEL_LABELS, ZIP_LEVEL_VALS, 2)),
-        Format::Tar(Codec::Gz) | Format::Single(Codec::Gz) => {
+        Format::Tar(Codec::Gz) | Format::Single(Codec::Gz) | Format::TarAge(Codec::Gz) => {
             Some((GZ_LEVEL_LABELS, GZ_LEVEL_VALS, 2))
         }
-        Format::Tar(Codec::Bz2) | Format::Single(Codec::Bz2) => {
+        Format::Tar(Codec::Bz2) | Format::Single(Codec::Bz2) | Format::TarAge(Codec::Bz2) => {
             Some((BZ2_LEVEL_LABELS, BZ2_LEVEL_VALS, 1))
         }
-        Format::Tar(Codec::Xz) | Format::Single(Codec::Xz) => {
+        Format::Tar(Codec::Xz) | Format::Single(Codec::Xz) | Format::TarAge(Codec::Xz) => {
             Some((XZ_LEVEL_LABELS, XZ_LEVEL_VALS, 1))
         }
-        Format::Tar(Codec::None) | Format::Single(Codec::None) => None,
+        Format::Tar(Codec::None)
+        | Format::Single(Codec::None)
+        | Format::TarAge(Codec::None)
+        | Format::SingleAge => None,
     }
 }
 
@@ -129,28 +142,41 @@ fn default_level_idx_for(f: Format) -> usize {
     level_table(f).map_or(0, |(_, _, d)| d)
 }
 
-fn type_indices(single_file: bool) -> &'static [usize] {
-    if single_file {
-        &ALL_INDICES
-    } else {
-        &MULTI_INDICES
+fn type_indices(single_file: bool, age: bool) -> &'static [usize] {
+    match (single_file, age) {
+        (true, false) => &ALL_INDICES,
+        (false, false) => &MULTI_INDICES,
+        (true, true) => &AGE_SINGLE_INDICES,
+        (false, true) => &AGE_MULTI_INDICES,
     }
 }
 
 pub(super) fn is_known_pack_suffix(s: &str) -> bool {
-    ALL_TYPES.iter().any(|t| t.suffix == s)
+    !s.is_empty() && ALL_TYPES.iter().any(|t| t.suffix == s)
 }
 
+#[derive(Clone)]
 pub struct PackForm {
     pub name: LineEdit,
     pub folder: LineEdit,
     pub type_idx: usize,
     pub level_idx: usize,
-    /// 0 File name, 1 Type, 2 Compression (hidden for `.tar`), 3 Folder.
+    /// 0 File name, 1 Type, 2 Folder, 3 Compression (hidden for `tar` and age `none`),
+    /// 4 Encrypt with age, 5 Public key (only when `age`).
     pub focus: usize,
+    pub age: bool,
+    pub pub_key: LineEdit,
+    /// Recent public key paths, newest first (snapshot for Ctrl+Up/Down and the dropdown).
+    pub pub_hist: Vec<PathBuf>,
     pub error: Option<String>,
+    /// Exact path from picker / history / prefill (`pub_key` shows its lossy text). Used while
+    /// `pub_key.text == pub_key_display`; once the user edits the text, the text is the path.
+    pub_key_path: PathBuf,
+    pub_key_display: String,
     targets: Vec<PathBuf>,
     single_file: bool,
+    auto_stem: String,
+    full_name: String,
 }
 
 impl PackForm {
@@ -159,10 +185,11 @@ impl PackForm {
     }
 
     pub fn type_labels(&self) -> &'static [&'static str] {
-        if self.single_file {
-            &TYPE_LABELS
-        } else {
-            &MULTI_TYPE_LABELS
+        match (self.single_file, self.age) {
+            (true, false) => &TYPE_LABELS,
+            (false, false) => &MULTI_TYPE_LABELS,
+            (true, true) => &AGE_SINGLE_TYPE_LABELS,
+            (false, true) => &AGE_MULTI_TYPE_LABELS,
         }
     }
 
@@ -171,24 +198,48 @@ impl PackForm {
     }
 
     pub fn suffix(&self) -> &'static str {
+        if self.age {
+            return match self.format() {
+                Format::Tar(Codec::Xz) => ".tar.xz.age",
+                Format::Single(_) => ".age",
+                _ => ".tar.gz.age",
+            };
+        }
         self.type_def().suffix
     }
 
-    /// Text field of focus row, if that row is a text field.
+    /// Text field of focus row, if that row is a visible text field.
     pub fn line_mut(&mut self) -> Option<&mut LineEdit> {
         match self.focus {
             0 => Some(&mut self.name),
-            3 => Some(&mut self.folder),
+            2 => Some(&mut self.folder),
+            5 if self.age => Some(&mut self.pub_key),
             _ => None,
         }
     }
 
-    fn indices(&self) -> &'static [usize] {
-        if self.single_file {
-            &ALL_INDICES
+    pub(super) fn pub_key_source(&self) -> PathBuf {
+        if self.pub_key.text == self.pub_key_display {
+            self.pub_key_path.clone()
         } else {
-            &MULTI_INDICES
+            PathBuf::from(&self.pub_key.text)
         }
+    }
+
+    pub(super) fn set_pub_key_path(&mut self, path: PathBuf) {
+        let display = path.to_string_lossy().into_owned();
+        self.pub_key = LineEdit::from(display.clone());
+        self.pub_key_display = display;
+        self.pub_key_path = path;
+        self.error = None;
+    }
+
+    fn row_hidden(&self, i: usize) -> bool {
+        (i == 3 && self.level_labels().is_none()) || (i == 5 && !self.age)
+    }
+
+    fn indices(&self) -> &'static [usize] {
+        type_indices(self.single_file, self.age)
     }
 
     fn type_def(&self) -> &'static PackType {
@@ -206,8 +257,10 @@ impl PackForm {
 
     fn set_type(&mut self, k: usize) {
         if k < self.type_labels().len() {
+            let was_none = self.is_none_age();
             self.type_idx = k;
             self.level_idx = self.default_level_idx();
+            self.sync_auto_name(was_none, self.is_none_age());
         }
     }
 
@@ -223,21 +276,89 @@ impl PackForm {
         }
     }
 
-    fn pack_options(&self) -> PackOptions {
-        let format = self.format();
-        let (level, extreme) = match level_table(format) {
+    fn is_none_age(&self) -> bool {
+        self.age && self.format() == Format::Single(Codec::None)
+    }
+
+    fn remembered_suffix(&self) -> &'static str {
+        let s = self.type_def().suffix;
+        if s.is_empty() { ".zip" } else { s }
+    }
+
+    /// `none` + age stores the raw file: its auto name is `report.txt`, target `report.txt.age`;
+    /// other types strip to the stem. Manual names are left alone.
+    fn sync_auto_name(&mut self, was_none: bool, now_none: bool) {
+        if self.full_name == self.auto_stem || self.full_name.is_empty() {
+            return;
+        }
+        if !was_none && now_none && self.name.text == self.auto_stem {
+            self.name = LineEdit::from(self.full_name.clone());
+        } else if was_none && !now_none && self.name.text == self.full_name {
+            self.name = LineEdit::from(self.auto_stem.clone());
+        }
+    }
+
+    pub(super) fn set_age(&mut self, on: bool) {
+        let was_none = self.is_none_age();
+        let prev_all = self.indices().get(self.type_idx).copied();
+        let target_all = match self.format() {
+            Format::Tar(Codec::Gz) => 4,
+            Format::Tar(Codec::Xz) => 2,
+            Format::Single(Codec::None) if on && self.single_file => 8,
+            _ if on => 4,
+            _ => 0,
+        };
+        self.age = on;
+        self.type_idx = self
+            .indices()
+            .iter()
+            .position(|&i| i == target_all)
+            .unwrap_or(0);
+        if prev_all != Some(target_all) {
+            self.level_idx = self.default_level_idx();
+        }
+        if self.focus == 5 && !on {
+            self.focus = 4;
+        }
+        self.sync_auto_name(was_none, self.is_none_age());
+        self.error = None;
+    }
+
+    fn step_pub_history(&mut self, older: bool) {
+        if let Some(p) = history_step(&self.pub_hist, &self.pub_key_source(), older) {
+            self.set_pub_key_path(p);
+        }
+        self.error = None;
+    }
+
+    pub(super) fn pack_options(&self) -> PackOptions {
+        let inner = self.format();
+        let (level, extreme) = match level_table(inner) {
             Some((_, levels, _)) => {
                 let idx = self.level_idx.min(levels.len() - 1);
-                let is_xz = matches!(format, Format::Tar(Codec::Xz) | Format::Single(Codec::Xz));
+                let is_xz = matches!(inner, Format::Tar(Codec::Xz) | Format::Single(Codec::Xz));
                 let extreme = is_xz && XZ_LEVEL_EXTREME.get(idx).copied().unwrap_or(false);
                 (levels[idx], extreme)
             }
             None => (0, false),
         };
+        let format = if self.age {
+            match inner {
+                Format::Tar(c) => Format::TarAge(c),
+                _ => Format::SingleAge,
+            }
+        } else {
+            inner
+        };
         PackOptions {
             format,
             level,
             extreme,
+            age_pub: if self.age {
+                Some(self.pub_key_source())
+            } else {
+                None
+            },
         }
     }
 }
@@ -250,6 +371,10 @@ pub enum PackClick {
     CycleLevel,
     Type(usize),
     Level(usize),
+    Age(bool),
+    ToggleAge,
+    BrowseKey,
+    PickPubHistory(usize),
 }
 
 fn target_stem(one: &Path, is_dir: bool) -> String {
@@ -268,22 +393,28 @@ fn target_stem(one: &Path, is_dir: bool) -> String {
 }
 
 fn initial_type_idx(single_file: bool, remembered: &str) -> usize {
-    type_indices(single_file)
+    type_indices(single_file, false)
         .iter()
         .position(|&i| ALL_TYPES[i].suffix == remembered)
         .unwrap_or(0)
 }
 
-fn pack_base(raw: &str) -> Result<String, String> {
+/// Base name before the chosen suffix is appended. Age `none` keeps full source names like
+/// `backup.zip` (only strips a typed `.age`); other types strip one archive ending.
+fn pack_base(raw: &str, none_age: bool) -> Result<String, String> {
     if raw.is_empty() {
         return Err("File name is empty".into());
     }
     if raw.contains('/') || raw.contains('\\') {
         return Err("File name must not contain '/' or '\\'".into());
     }
-    let base = match Format::stem(Path::new(raw)) {
-        Some(s) => s,
-        None => raw.to_owned(),
+    let base = if none_age {
+        raw.strip_suffix(".age").unwrap_or(raw).to_owned()
+    } else {
+        match Format::stem(Path::new(raw)) {
+            Some(s) => s,
+            None => raw.to_owned(),
+        }
     };
     if base.is_empty() || base == "." || base == ".." {
         return Err("File name is empty".into());
@@ -300,19 +431,30 @@ fn cycle_delta(len: usize, code: KeyCode) -> Option<usize> {
 }
 
 fn pack_field_key(form: &mut PackForm, key: KeyEvent) {
+    let plain = !key
+        .modifiers
+        .intersects(KeyModifiers::CONTROL | KeyModifiers::ALT);
     match form.focus {
         1 => {
             if let Some(d) = cycle_delta(form.type_labels().len(), key.code) {
                 form.cycle_type(d);
             }
         }
-        2 if form.level_labels().is_some() => {
+        3 if form.level_labels().is_some() => {
             if let Some(labels) = form.level_labels()
                 && let Some(d) = cycle_delta(labels.len(), key.code)
             {
                 form.cycle_level(d);
             }
         }
+        4 if plain => match key.code {
+            KeyCode::Char(' ') | KeyCode::Left | KeyCode::Right => form.set_age(!form.age),
+            _ => {
+                if let Some(l) = form.line_mut() {
+                    edit_key(l, key);
+                }
+            }
+        },
         _ => {
             if let Some(l) = form.line_mut() {
                 edit_key(l, key);
@@ -322,9 +464,35 @@ fn pack_field_key(form: &mut PackForm, key: KeyEvent) {
     form.error = None;
 }
 
+fn pack_fs_check(dest_dir: &Path, dest: &Path, pub_path: Option<&Path>) -> Result<(), String> {
+    if !dest_dir.is_dir() {
+        return Err(format!(
+            "Folder is not an existing local directory: {}",
+            dest_dir.display()
+        ));
+    }
+    if std::fs::symlink_metadata(dest).is_ok() {
+        return Err(format!("{} exists", dest.display()));
+    }
+    if let Some(p) = pub_path {
+        archive::validate_pub_file(p).map_err(|e| e.to_string())?;
+    }
+    Ok(())
+}
+
+pub(in crate::app) struct PackCheckOut {
+    form: Box<PackForm>,
+    check: Result<(), String>,
+    srcs: Vec<PathBuf>,
+    dest: PathBuf,
+    opts: PackOptions,
+    suffix: &'static str,
+    pub_path: Option<PathBuf>,
+}
+
 impl App {
     /// Directory the prompts start in: the other panel's, unless that one is no local directory.
-    fn pack_dir(&self) -> PathBuf {
+    pub(super) fn pack_dir(&self) -> PathBuf {
         let other = &self.panels[1 - self.active];
         let p = if other.remote().is_some() || other.archive().is_some() || other.is_virtual() {
             &self.panels[self.active]
@@ -349,13 +517,17 @@ impl App {
             return;
         }
         let panel = &self.panels[self.active];
-        let targets = panel.targets();
-        let Some(first) = targets.first() else { return };
-        let meta = std::fs::symlink_metadata(first).ok();
-        let is_file = meta.as_ref().is_some_and(std::fs::Metadata::is_file);
-        let is_dir = meta.as_ref().is_some_and(std::fs::Metadata::is_dir);
-        let single_file = targets.len() == 1 && is_file;
-        let name = if targets.len() == 1 {
+        // in-memory Entry data from the last listing: no stat on a stalled mount on the UI thread
+        let entries = panel.target_entries();
+        let Some(first_e) = entries.first() else {
+            return;
+        };
+        let first = &panel.path().join(&first_e.name);
+        let is_file = !first_e.is_dir && !first_e.is_symlink;
+        let is_dir = first_e.is_dir && !first_e.is_symlink;
+        let single_file = entries.len() == 1 && is_file;
+        let targets: Vec<PathBuf> = entries.iter().map(|e| panel.path().join(&e.name)).collect();
+        let auto_stem = if targets.len() == 1 {
             target_stem(first, is_dir)
         } else {
             panel
@@ -364,39 +536,71 @@ impl App {
                 .map_or_else(|| "archive".into(), OsStr::to_string_lossy)
                 .into_owned()
         };
+        let full_name = if targets.len() == 1 {
+            first
+                .file_name()
+                .map_or_else(|| auto_stem.clone(), |s| s.to_string_lossy().into_owned())
+        } else {
+            auto_stem.clone()
+        };
         let type_idx = initial_type_idx(single_file, &self.pack_format);
-        let format = ALL_TYPES[type_indices(single_file)[type_idx]].format;
+        let format = ALL_TYPES[type_indices(single_file, false)[type_idx]].format;
         let level_idx = default_level_idx_for(format);
         let folder = LineEdit::from(self.pack_dir().to_string_lossy().into_owned());
+        let pub_key_path = self.age_pub_hist.last().cloned().unwrap_or_default();
+        let pub_key_display = self
+            .age_pub_hist
+            .last()
+            .map(|p| p.to_string_lossy().into_owned())
+            .unwrap_or_default();
+        let pub_key = LineEdit::from(pub_key_display.clone());
+        let pub_hist = self.age_pub_hist.iter().rev().cloned().collect();
         self.mode = Mode::Pack(Box::new(PackForm {
-            name: LineEdit::from(name),
+            name: LineEdit::from(auto_stem.clone()),
             folder,
             type_idx,
             level_idx,
             focus: 0,
+            age: false,
+            pub_key,
+            pub_hist,
             error: None,
+            pub_key_path,
+            pub_key_display,
             targets,
             single_file,
+            auto_stem,
+            full_name,
         }));
     }
 
     pub(super) fn pack_key(&mut self, key: KeyEvent, mut form: Box<PackForm>) {
         match key.code {
             KeyCode::Esc | KeyCode::F(10) => return,
-            KeyCode::Enter => {
+            KeyCode::Enter | KeyCode::F(4) => {
                 if let Err(msg) = self.pack_confirm(&form) {
                     form.error = Some(msg);
                     self.mode = Mode::Pack(form);
                 }
                 return;
             }
+            KeyCode::F(2) if form.focus == 5 && form.age => self.browse_pack_key(&mut form),
+            KeyCode::Up | KeyCode::Down
+                if form.focus == 5 && form.age && key.modifiers.contains(KeyModifiers::CONTROL) =>
+            {
+                form.step_pub_history(key.code == KeyCode::Down);
+            }
             KeyCode::Tab | KeyCode::Down => {
-                let hide_level = form.level_labels().is_none();
-                form.focus = step_focus(0..4, form.focus, 1, |i| i == 2 && hide_level);
+                let last = if form.age { 6 } else { 5 };
+                let focus = form.focus;
+                form.focus = step_focus(0..last, focus, 1, |i| form.row_hidden(i));
+                form.error = None;
             }
             KeyCode::BackTab | KeyCode::Up => {
-                let hide_level = form.level_labels().is_none();
-                form.focus = step_focus(0..4, form.focus, -1, |i| i == 2 && hide_level);
+                let last = if form.age { 6 } else { 5 };
+                let focus = form.focus;
+                form.focus = step_focus(0..last, focus, -1, |i| form.row_hidden(i));
+                form.error = None;
             }
             _ => pack_field_key(&mut form, key),
         }
@@ -405,12 +609,19 @@ impl App {
 
     /// Mouse action in the pack dialog.
     pub fn pack_click(&mut self, click: PackClick) {
-        let Mode::Pack(form) = &mut self.mode else {
-            return;
-        };
+        let mut mode = std::mem::replace(&mut self.mode, Mode::Normal);
+        if let Mode::Pack(form) = &mut mode {
+            self.pack_click_in(click, form);
+        }
+        if matches!(self.mode, Mode::Normal) {
+            self.mode = mode;
+        }
+    }
+
+    fn pack_click_in(&mut self, click: PackClick, form: &mut PackForm) {
         match click {
             PackClick::Focus(r) => {
-                if r < 4 && (r != 2 || form.level_labels().is_some()) {
+                if r < 6 && !form.row_hidden(r) {
                     form.focus = r;
                 }
             }
@@ -421,7 +632,7 @@ impl App {
             }
             PackClick::CycleLevel => {
                 if form.level_labels().is_some() {
-                    form.focus = 2;
+                    form.focus = 3;
                     form.cycle_level(1);
                     form.error = None;
                 }
@@ -430,8 +641,7 @@ impl App {
                 if k < form.type_labels().len() {
                     form.focus = 1;
                     if k != form.type_idx {
-                        form.type_idx = k;
-                        form.level_idx = form.default_level_idx();
+                        form.set_type(k);
                     }
                     form.error = None;
                 }
@@ -440,37 +650,102 @@ impl App {
                 if let Some(labels) = form.level_labels()
                     && k < labels.len()
                 {
-                    form.focus = 2;
+                    form.focus = 3;
                     form.level_idx = k;
                     form.error = None;
+                }
+            }
+            PackClick::Age(on) => {
+                form.focus = 4;
+                form.set_age(on);
+            }
+            PackClick::ToggleAge => {
+                form.focus = 4;
+                let on = !form.age;
+                form.set_age(on);
+            }
+            PackClick::BrowseKey => {
+                self.browse_pack_key(form);
+            }
+            PackClick::PickPubHistory(i) => {
+                if let Some(p) = form.pub_hist.get(i).cloned() {
+                    form.set_pub_key_path(p);
+                    form.focus = 5;
                 }
             }
         }
     }
 
     fn pack_confirm(&mut self, form: &PackForm) -> Result<(), String> {
-        let base = pack_base(&form.name.text)?;
+        let base = pack_base(&form.name.text, form.is_none_age())?;
         let ft = form.folder.text.as_str();
         if ft.is_empty() {
             return Err("Folder is empty".into());
         }
-        let dest_dir = self.panels[self.active].path().join(ft);
-        if !dest_dir.is_dir() {
-            return Err(format!(
-                "Folder is not an existing local directory: {}",
-                dest_dir.display()
-            ));
-        }
+        let pub_path = if form.age {
+            let p = form.pub_key_source();
+            if p.as_os_str().is_empty() {
+                return Err("Public key file is required".into());
+            }
+            Some(p)
+        } else {
+            None
+        };
         let mut fname = OsString::from(base);
         fname.push(form.suffix());
-        let dest = dest_dir.join(fname);
-        if std::fs::symlink_metadata(&dest).is_ok() {
-            return Err(format!("{} exists", dest.display()));
-        }
-        let suffix = form.suffix();
         let opts = form.pack_options();
+        if opts.format != Format::Single(Codec::None)
+            && Format::detect(Path::new(&fname)) != Some(opts.format)
+        {
+            return Err(format!(
+                "File name '{}': ending reopens as a different archive type; change File name",
+                fname.to_string_lossy()
+            ));
+        }
+        let dest_dir = self.panels[self.active].path().join(ft);
+        let dest = dest_dir.join(fname);
         let srcs = form.targets.clone();
-        self.remember_pack_format(suffix);
+        let suffix = form.remembered_suffix();
+        // stat and key-file reads on a stalled mount must not freeze the UI: preflight in worker
+        let check_dest = dest.clone();
+        let check_pub = pub_path.clone();
+        let mut form_box = Box::new(form.clone());
+        form_box.error = None;
+        self.spawn("Checking", dest, u64::MAX, false, move |_p, _c| {
+            let check = pack_fs_check(&dest_dir, &check_dest, check_pub.as_deref());
+            Done::PackChecked(PackCheckOut {
+                form: form_box,
+                check,
+                srcs,
+                dest: check_dest,
+                opts,
+                suffix,
+                pub_path,
+            })
+        });
+        Ok(())
+    }
+
+    pub(super) fn pack_checked(&mut self, out: PackCheckOut, cancelled: bool) {
+        let PackCheckOut {
+            mut form,
+            check,
+            srcs,
+            dest,
+            opts,
+            suffix,
+            pub_path,
+        } = out;
+        if cancelled {
+            self.mode = Mode::Pack(form);
+            return;
+        }
+        if let Err(msg) = check {
+            form.error = Some(msg);
+            self.mode = Mode::Pack(form);
+            return;
+        }
+        self.remember_pack_settings(suffix, pub_path.as_deref());
         self.spawn(
             "Packing",
             dest.clone(),
@@ -480,7 +755,6 @@ impl App {
                 Done::Packed(archive::pack(&srcs, &dest, opts, progress, cancel))
             },
         );
-        Ok(())
     }
 
     /// Marked archives (else the cursor one) of a local panel; empty after showing why.
@@ -495,29 +769,37 @@ impl App {
             .collect();
         if archives.is_empty() {
             self.mode = Mode::Message(
-                "No archive marked (.zip, .tar, .tar.gz, .tar.bz2, .tar.xz, .gz, .bz2, .xz)."
+                "No archive marked (.zip, .tar, .tar.gz, .tar.bz2, .tar.xz, .gz, .bz2, .xz, .tar.gz.age, .tar.xz.age, .age)."
                     .into(),
             );
         }
         archives
     }
 
-    /// Alt+F6: asks the directory the marked archives (else the cursor one) are unpacked into.
+    /// Alt+F6: asks the directory the marked archives (else the cursor one) are unpacked into;
+    /// with any `.age` archive marked, one identity key dialog comes first.
     pub(super) fn unpack_open(&mut self) {
         let archives = self.marked_archives();
-        if !archives.is_empty() {
-            let text = self.pack_dir().to_string_lossy().into_owned();
-            self.mode = Mode::Transfer(Op::Unpack, archives, LineEdit::from(text));
+        if archives.is_empty() {
+            return;
         }
+        if archives.iter().any(|f| is_age_path(f)) {
+            return self.age_prompt_open(AgeKeyPurpose::UnpackTo, archives);
+        }
+        let text = self.pack_dir().to_string_lossy().into_owned();
+        self.mode = Mode::Transfer(Op::Unpack, archives, LineEdit::from(text));
     }
 
     /// Alt+Shift+F6: each marked archive into a new directory next to it, named after the
-    /// archive without its ending (`logs.tar.gz` into `logs/`), without asking.
+    /// archive without its ending (`logs.tar.gz` into `logs/`), without asking (except age key).
     pub(super) fn unpack_here(&mut self) {
         let archives = self.marked_archives();
         let Some(first) = archives.first() else {
             return;
         };
+        if archives.iter().any(|f| is_age_path(f)) {
+            return self.age_prompt_open(AgeKeyPurpose::UnpackHere, archives);
+        }
         let path = first.with_file_name("");
         self.spawn(
             "Unpacking",
@@ -553,12 +835,14 @@ impl App {
 
 #[cfg(test)]
 mod tests {
-    use super::{ALL_TYPES, MULTI_TYPE_LABELS, PackClick, PackForm, TYPE_LABELS};
+    use super::{
+        ALL_TYPES, MULTI_TYPE_LABELS, PackClick, PackForm, TYPE_LABELS, is_known_pack_suffix,
+    };
     use crate::app::tests::{key, settle, two_panels, wait, with};
     use crate::app::{App, Mode, Op};
     use crate::{KeyCode, KeyModifiers};
     use std::path::Path;
-    use tc_core::archive::{Archive, Codec, Format, PackOptions};
+    use tc_core::archive::{AgeIdentities, Archive, Codec, Format, PackOptions};
 
     fn form(app: &App) -> &PackForm {
         match &app.mode {
@@ -602,9 +886,21 @@ mod tests {
         f.type_labels().iter().position(|l| *l == t.label).unwrap()
     }
 
+    fn extract_age_one(file: &Path, key_file: &Path) -> Vec<u8> {
+        let (p, c) = Default::default();
+        let ids = std::sync::Arc::new(AgeIdentities::from_file(key_file).unwrap());
+        let a = Archive::open_with_age(file, Some(ids), &p, &c).unwrap();
+        assert_eq!(Format::detect(file), Some(Format::SingleAge));
+        assert_eq!(a.items.len(), 1);
+        let inner = a.items[0].path.clone();
+        let (_t, f) = a.extract_temp(&inner, u64::MAX, &p, &c).unwrap();
+        std::fs::read(f).unwrap()
+    }
+
     fn extract_one(file: &Path) -> Vec<u8> {
         let (p, c) = Default::default();
         let a = Archive::open(file, &p, &c).unwrap();
+        assert_eq!(a.items.len(), 1, "single-file archive reopens as one item");
         let inner = a.items[0].path.clone();
         let (_t, f) = a.extract_temp(&inner, u64::MAX, &p, &c).unwrap();
         std::fs::read(f).unwrap()
@@ -622,9 +918,18 @@ mod tests {
             MULTI_TYPE_LABELS,
             ["zip", "tar.xz", "tar", "tar.gz", "tar.bz2"]
         );
-        for (i, t) in ALL_TYPES.iter().enumerate() {
+        for (i, t) in ALL_TYPES.iter().take(8).enumerate() {
             assert_eq!(TYPE_LABELS[i], t.label);
             assert_eq!(t.single_file, matches!(t.format, Format::Single(_)));
+        }
+        assert_eq!(ALL_TYPES[8].label, "none");
+        assert_eq!(ALL_TYPES[8].suffix, "");
+        assert!(is_known_pack_suffix(".tar.gz"));
+        for s in ["", ".age", ".tar.gz.age", ".rar"] {
+            assert!(
+                !is_known_pack_suffix(s),
+                "{s} must not be a plain pack_format"
+            );
         }
 
         let tmp = tempfile::tempdir().unwrap();
@@ -886,9 +1191,10 @@ mod tests {
         // empty and nonexistent folders refused
         for bad_dir in ["", src.path().join("nope").to_string_lossy().as_ref()] {
             app.set_line("ok".into(), 0);
-            app.pack_click(PackClick::Focus(3));
+            app.pack_click(PackClick::Focus(2));
             app.set_line(bad_dir.into(), 0);
             key(&mut app, KeyCode::Enter);
+            wait(&mut app);
             assert!(matches!(&app.mode, Mode::Pack(f) if f.error.is_some()));
         }
         assert_eq!(std::fs::read_dir(dst.path()).unwrap().count(), 1);
@@ -898,10 +1204,11 @@ mod tests {
         std::fs::write(dst.path().join("d.tar.xz"), "old").unwrap();
         app.pack_click(PackClick::Focus(0));
         app.set_line("d".into(), 1);
-        app.pack_click(PackClick::Focus(3));
+        app.pack_click(PackClick::Focus(2));
         app.set_line(dst.path().to_string_lossy().into_owned(), 0);
         app.pack_click(PackClick::Type(type_index(&app, ".tar.xz")));
         key(&mut app, KeyCode::Enter);
+        wait(&mut app);
         assert!(
             matches!(&app.mode, Mode::Pack(f) if f.error.as_deref().is_some_and(|e| e.contains("exists")))
         );
@@ -918,17 +1225,21 @@ mod tests {
         cursor_on(&mut app, "d");
         alt_f5(&mut app);
 
-        // pick tar: Level row hidden, Tab skips it both ways
+        // pick tar: Level row (3) hidden, Tab skips it both ways; rows: 0 Name, 1 Type, 2 Folder, 4 Age
         app.pack_click(PackClick::Type(2));
         assert_eq!(form(&app).suffix(), ".tar");
-        app.pack_click(PackClick::Focus(2)); // hidden row cannot be focused
+        app.pack_click(PackClick::Focus(3)); // hidden row cannot be focused
         assert_eq!(form(&app).focus, 1);
         key(&mut app, KeyCode::Tab);
-        assert_eq!(form(&app).focus, 3);
+        assert_eq!(form(&app).focus, 2); // Folder
+        key(&mut app, KeyCode::Tab);
+        assert_eq!(form(&app).focus, 4); // Age checkbox (Level skipped)
+        key(&mut app, KeyCode::Up);
+        assert_eq!(form(&app).focus, 2);
         key(&mut app, KeyCode::Up);
         assert_eq!(form(&app).focus, 1);
         key(&mut app, KeyCode::Tab);
-        assert_eq!(form(&app).focus, 3);
+        assert_eq!(form(&app).focus, 2);
         key(&mut app, KeyCode::BackTab);
         assert_eq!(form(&app).focus, 1);
 
@@ -943,9 +1254,11 @@ mod tests {
         key(&mut app, KeyCode::Char(' '));
         assert_eq!(form(&app).suffix(), ".tar.xz");
 
-        // Tab to Level: Right and Space advance, Left goes back (wraps)
+        // Tab to Folder then Level: Right and Space advance, Left goes back (wraps)
         key(&mut app, KeyCode::Tab);
         assert_eq!(form(&app).focus, 2);
+        key(&mut app, KeyCode::Tab);
+        assert_eq!(form(&app).focus, 3);
         assert_eq!(form(&app).level_idx, 1);
         key(&mut app, KeyCode::Right);
         assert_eq!(form(&app).level_idx, 2);
@@ -970,7 +1283,7 @@ mod tests {
         app.pack_click(PackClick::Type(1));
         assert_eq!(form(&app).focus, 1);
         app.pack_click(PackClick::Level(3));
-        assert_eq!(form(&app).focus, 2);
+        assert_eq!(form(&app).focus, 3);
         assert_eq!(form(&app).level_idx, 3);
         app.pack_click(PackClick::CycleType); // .tar.xz -> .tar (no Level row)
         assert_eq!(form(&app).suffix(), ".tar");
@@ -980,7 +1293,7 @@ mod tests {
         assert_eq!(form(&app).focus, 1);
         app.pack_click(PackClick::CycleType); // .tar -> .tar.gz
         app.pack_click(PackClick::CycleLevel);
-        assert_eq!(form(&app).focus, 2);
+        assert_eq!(form(&app).focus, 3);
     }
 
     #[test]
@@ -997,7 +1310,7 @@ mod tests {
         assert_eq!(form(&app).name.text, "typed");
         assert_eq!(form(&app).error, None, "Null key did not clear error");
 
-        app.pack_click(PackClick::Focus(3));
+        app.pack_click(PackClick::Focus(2));
         app.set_line("/tmp/abc".into(), 8);
         assert_eq!(form(&app).folder.text, "/tmp/abc");
         assert_eq!(form(&app).name.text, "typed");
@@ -1013,7 +1326,7 @@ mod tests {
         app.pack_click(PackClick::Focus(0));
         app.on_paste("abc".into());
         assert_eq!(form(&app).name.text, "typedabc");
-        app.pack_click(PackClick::Focus(3));
+        app.pack_click(PackClick::Focus(2));
         app.on_paste("def".into());
         assert_eq!(form(&app).folder.text, "/tmp/abcdef");
     }
@@ -1069,5 +1382,129 @@ mod tests {
         key(&mut app, KeyCode::Down);
         with(&mut app, KeyCode::F(6), KeyModifiers::ALT);
         assert!(matches!(&app.mode, Mode::Message(m) if m.starts_with("No archive")));
+    }
+
+    #[test]
+    fn single_file_names_roundtrip_and_ambiguous_names_refused() {
+        let (src, dst) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+        std::fs::write(
+            src.path().join("a.tar"),
+            b"raw bytes in a file called a.tar",
+        )
+        .unwrap();
+        std::fs::write(src.path().join("a.tar.gz"), b"raw gz-suffixed payload").unwrap();
+        std::fs::write(src.path().join("backup.zip"), b"zip-looking raw file").unwrap();
+        let key_file = src.path().join("one.key");
+        let pub_file = src.path().join("one.pub");
+        #[allow(deprecated)]
+        {
+            let sk = age::x25519::Identity::generate();
+            use age::secrecy::ExposeSecret;
+            std::fs::write(&key_file, sk.to_string().expose_secret()).unwrap();
+            std::fs::write(&pub_file, format!("{}\n", sk.to_public())).unwrap();
+        }
+        let mut app = two_panels(src.path(), dst.path());
+        app.age_pub_hist = vec![pub_file.clone()];
+        settle(&mut app);
+
+        // a.tar as single gz auto-names a.gz and reopens as one raw file
+        cursor_on(&mut app, "a.tar");
+        alt_f5(&mut app);
+        app.pack_click(PackClick::Type(type_index(&app, ".gz")));
+        key(&mut app, KeyCode::Enter);
+        wait(&mut app);
+        assert!(matches!(app.mode, Mode::Normal));
+        let gz = dst.path().join("a.gz");
+        assert!(gz.is_file());
+        assert_eq!(Format::detect(&gz), Some(Format::Single(Codec::Gz)));
+        assert_eq!(extract_one(&gz), b"raw bytes in a file called a.tar");
+
+        // double .tar suffix typed for gz (a.tar.tar) would become a.tar.gz -> refused inline
+        alt_f5(&mut app);
+        app.pack_click(PackClick::Type(type_index(&app, ".gz")));
+        app.pack_click(PackClick::Focus(0));
+        app.set_line("a.tar.tar".into(), 0);
+        key(&mut app, KeyCode::Enter);
+        assert!(matches!(&app.mode, Mode::Pack(f) if f.error.is_some()));
+        assert!(!dst.path().join("a.tar.gz").exists());
+
+        // backup.zip age none keeps full basename -> backup.zip.age (SingleAge, not zip/tar)
+        cursor_on(&mut app, "backup.zip");
+        alt_f5(&mut app);
+        app.pack_click(PackClick::ToggleAge);
+        app.pack_click(PackClick::Type(type_index(&app, "")));
+        assert_eq!(form(&app).name.text, "backup.zip");
+        // find age type position via label (index 2 in AGE_SINGLE_INDICES is none)
+        let none_pos = form(&app)
+            .type_labels()
+            .iter()
+            .position(|l| *l == "none")
+            .unwrap();
+        app.pack_click(PackClick::Type(none_pos));
+        assert_eq!(form(&app).name.text, "backup.zip");
+        assert_eq!(form(&app).suffix(), ".age");
+        key(&mut app, KeyCode::Enter);
+        wait(&mut app);
+        assert!(
+            matches!(app.mode, Mode::Normal),
+            "backup.zip.age pack failed"
+        );
+        assert!(dst.path().join("backup.zip.age").is_file());
+        assert_eq!(
+            Format::detect(&dst.path().join("backup.zip.age")),
+            Some(Format::SingleAge)
+        );
+        assert_eq!(
+            extract_age_one(&dst.path().join("backup.zip.age"), &key_file),
+            b"zip-looking raw file"
+        );
+
+        // a.tar.gz age none auto-name a.tar.gz.age reopens as TarAge(Gz) -> refused inline
+        cursor_on(&mut app, "a.tar.gz");
+        alt_f5(&mut app);
+        app.pack_click(PackClick::ToggleAge);
+        let none_pos = form(&app)
+            .type_labels()
+            .iter()
+            .position(|l| *l == "none")
+            .unwrap();
+        app.pack_click(PackClick::Type(none_pos));
+        assert_eq!(form(&app).name.text, "a.tar.gz");
+        key(&mut app, KeyCode::Enter);
+        assert!(matches!(&app.mode, Mode::Pack(f) if f.error.is_some()));
+        assert!(!dst.path().join("a.tar.gz.age").exists());
+
+        // typed name without .tar.gz collision roundtrips as one SingleAge file
+        app.pack_click(PackClick::Focus(0));
+        app.set_line("rawgz".into(), 0);
+        key(&mut app, KeyCode::Enter);
+        wait(&mut app);
+        assert!(matches!(app.mode, Mode::Normal), "rawgz.age pack failed");
+        let out = dst.path().join("rawgz.age");
+        assert_eq!(Format::detect(&out), Some(Format::SingleAge));
+        assert_eq!(extract_age_one(&out, &key_file), b"raw gz-suffixed payload");
+    }
+
+    #[test]
+    fn pack_preflight_esc_cancels_back_to_dialog_without_saving() {
+        let (src, dst) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+        std::fs::write(src.path().join("f.txt"), "body").unwrap();
+        let mut app = two_panels(src.path(), dst.path());
+        app.config_dir = Some(dst.path().join("cfg"));
+        settle(&mut app);
+        cursor_on(&mut app, "f.txt");
+        alt_f5(&mut app);
+        app.pack_click(PackClick::Type(type_index(&app, ".tar.xz")));
+        key(&mut app, KeyCode::Enter);
+        assert!(matches!(app.mode, Mode::Work(_)), "Checking worker started");
+        key(&mut app, KeyCode::Esc);
+        wait(&mut app);
+        assert!(matches!(&app.mode, Mode::Pack(f) if f.error.is_none()));
+        assert!(!dst.path().join("f.txt.tar.xz").exists());
+        assert_eq!(
+            app.pack_format, ".zip",
+            "cancelled preflight saved pack_format"
+        );
+        assert!(!dst.path().join("cfg/settings").exists());
     }
 }

@@ -11,6 +11,8 @@ mod panel;
 #[cfg(test)]
 mod sim;
 #[cfg(test)]
+mod sim_age;
+#[cfg(test)]
 mod sim_footer;
 #[cfg(test)]
 mod sim_pack;
@@ -83,7 +85,11 @@ pub struct Look {
 
 pub fn draw(ui: &mut Ui, app: &mut App, look: &mut Look) {
     let today = jiff::ZonedDateTime::now().date();
-    egui::Panel::bottom("footer").show(ui, |ui| footer(ui, app));
+    let footer_top = egui::Panel::bottom("footer")
+        .show(ui, |ui| footer(ui, app))
+        .response
+        .rect
+        .top();
     if matches!(app.mode, Mode::View { .. }) {
         egui::CentralPanel::default().show(ui, |ui| draw_view(ui, app));
     } else if app.mode.editor_mut().is_some() {
@@ -126,6 +132,6 @@ pub fn draw(ui: &mut Ui, app: &mut App, look: &mut Look) {
             app.mode = Mode::Normal;
         }
     }
-    overlays(ui.ctx(), app);
+    overlays(ui.ctx(), app, footer_top);
     apply_field(ui.ctx(), app);
 }

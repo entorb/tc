@@ -484,4 +484,40 @@ fn modifier_bar_vertical_wheel_scrolls_horizontally() {
         (x_reset - x_before).abs() < 0.5,
         "bar switch did not reset scroll: {x_before} -> {x_reset}"
     );
+
+    // Ctrl scrolled right -> release Ctrl (Normal bar) -> Ctrl again: offset resets too
+    for _ in 0..25 {
+        let _ = draw_frame(
+            &ctx,
+            &mut app,
+            &mut look,
+            SCREEN,
+            vec![
+                Event::ModifiersChanged(m),
+                Event::PointerMoved(pos),
+                wheel.clone(),
+            ],
+        );
+    }
+    for _ in 0..4 {
+        let _ = draw_frame(
+            &ctx,
+            &mut app,
+            &mut look,
+            SCREEN,
+            vec![Event::ModifiersChanged(Modifiers::NONE)],
+        );
+    }
+    let back_ctrl = draw_frame(
+        &ctx,
+        &mut app,
+        &mut look,
+        SCREEN,
+        vec![Event::ModifiersChanged(m)],
+    );
+    let x_back_ctrl = find_text_center(&back_ctrl, "C-F3 Sort name").unwrap().x;
+    assert!(
+        (x_back_ctrl - x_before).abs() < 0.5,
+        "Normal bar between Ctrl holds kept stale scroll offset: {x_before} -> {x_back_ctrl}"
+    );
 }

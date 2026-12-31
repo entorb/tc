@@ -6,8 +6,8 @@ use eframe::egui::{
     RichText, ScrollArea, Sense, Sides, Ui, vec2,
 };
 use tc_gui::app::{
-    App, BmClick, BookmarkForm, BookmarkRow, ConnForm, FilterForm, FormRow, Mode, PackClick,
-    PackForm, PropsForm, SettingsForm, VERSION,
+    AgeKeyClick, AgeKeyForm, App, BmClick, BookmarkForm, BookmarkRow, ConnForm, FilterForm,
+    FormRow, Mode, PackClick, PackForm, PropsForm, SettingsForm, VERSION,
 };
 use tc_gui::fmt::{self, Dialog, dialog, input_dialog, ncdu_progress};
 use tc_gui::fmt::{ProcInfo, top_confirm, top_info};
@@ -33,8 +33,10 @@ pub(super) enum FormAct {
     Editor,
     /// Pack dialog click.
     Pack(PackClick),
+    /// Age identity prompt click.
+    AgeKey(AgeKeyClick),
 }
-pub(super) fn overlays(ctx: &Context, app: &mut App) {
+pub(super) fn overlays(ctx: &Context, app: &mut App, footer_top: f32) {
     let mut pressed = None;
     if let Some(d) = dialog(app) {
         // a stray click must not cancel a running copy or connect: only the close button does
@@ -54,7 +56,8 @@ pub(super) fn overlays(ctx: &Context, app: &mut App) {
         (None, Mode::Settings(form)) => show_settings(ctx, form),
         (None, Mode::Update { tag, check }) => show_update(ctx, tag, *check),
         (None, Mode::Props(form)) => show_props(ctx, form),
-        (None, Mode::Pack(form)) => show_pack(ctx, form),
+        (None, Mode::Pack(form)) => show_pack(ctx, form, footer_top),
+        (None, Mode::AgeKey(form)) => show_age_key(ctx, form, footer_top),
         (None, Mode::BookmarkEdit(form)) => show_bookmark_edit(ctx, form),
         (None, Mode::Filter(form)) => show_filter(ctx, form),
         (None, Mode::ConnEdit(form)) => show_conn_form(ctx, form),
@@ -128,6 +131,7 @@ pub(super) fn apply(app: &mut App, act: Option<FormAct>) {
         Some(FormAct::Insert(s)) => app.rename_insert(s),
         Some(FormAct::Editor) => app.rename_editor_changed(),
         Some(FormAct::Pack(c)) => app.pack_click(c),
+        Some(FormAct::AgeKey(c)) => app.age_key_click(c),
         Some(FormAct::Pick(by, double)) => {
             let key = if by < 0 { KeyCode::Up } else { KeyCode::Down };
             for _ in 0..by.unsigned_abs() {
@@ -619,20 +623,64 @@ fn show_props(ctx: &Context, form: &PropsForm) -> Option<FormAct> {
 /// Fixed width of Pack dialog text and dropdown cells (also across suffix changes).
 const PACK_FIELD_W: f32 = 420.0;
 
-fn show_pack(ctx: &Context, form: &PackForm) -> Option<FormAct> {
-    or_outside(modal("pack").show(ctx, |ui| {
+fn show_pack(ctx: &Context, form: &PackForm, footer_top: f32) -> Option<FormAct> {
+    modal_above_footer(ctx, "pack", footer_top, |ui| {
         ui.set_width(560.0);
         let x = title_bar(ui, "Pack");
         ui.label(RichText::new(format!("Pack {} item(s)", form.item_count())).color(MUTED));
         let fields = pack_fields(ui, form);
-        let error = pack_error(ui, form);
+        let error = pack_error(ui, form.error.as_deref());
         let buttons = pack_ok_cancel(ui);
         x.or(fields).or(error).or(buttons)
-    }))
+    })
 }
 
-fn pack_error(ui: &mut Ui, form: &PackForm) -> Option<FormAct> {
-    if let Some(e) = &form.error {
+/// `Modal` layout without covering the footer: `Modal`'s full-viewport backdrop sits in
+/// `Order::Foreground` over the F-key footer and eats its clicks (`footer_active`), while a
+/// backdrop-less `Area` lets outside clicks act on panels below. One `Area` keeps the dialog
+/// `area_rect` dialog-sized and above its own backdrop; backdrop clicks send Esc (`or_outside`).
+fn modal_above_footer(
+    ctx: &Context,
+    id: &str,
+    footer_top: f32,
+    add: impl FnOnce(&mut Ui) -> Option<FormAct>,
+) -> Option<FormAct> {
+    let out = egui::Area::new(egui::Id::unique(id))
+        .kind(egui::UiKind::Modal)
+        .sense(Sense::hover())
+        .anchor(egui::Align2::CENTER_CENTER, egui::Vec2::ZERO)
+        .order(egui::Order::Foreground)
+        .interactable(true)
+        .fade_in(false)
+        .show(ctx, |ui| {
+            let full = ctx.content_rect();
+            let bg_rect = egui::Rect::from_min_max(
+                full.min,
+                egui::pos2(full.max.x, footer_top.clamp(full.min.y, full.max.y)),
+            );
+            let mut backdrop = ui.new_child(
+                egui::UiBuilder::new()
+                    .sense(Sense::CLICK | Sense::DRAG)
+                    .max_rect(bg_rect),
+            );
+            backdrop.set_min_size(bg_rect.size());
+            ui.painter()
+                .rect_filled(bg_rect, 0.0, Color32::from_black_alpha(100));
+            let backdrop_response = backdrop.response();
+            let inner = ui
+                .scope_builder(
+                    egui::UiBuilder::new().sense(Sense::CLICK | Sense::DRAG),
+                    |ui| egui::Frame::popup(ui.style()).show(ui, add).inner,
+                )
+                .inner;
+            (inner, backdrop_response.clicked())
+        });
+    let (inner, outside) = out.inner;
+    inner.or(outside.then_some(FormAct::Key(KeyCode::Esc)))
+}
+
+fn pack_error(ui: &mut Ui, error: Option<&str>) -> Option<FormAct> {
+    if let Some(e) = error {
         ui.label(RichText::new(e).color(Color32::LIGHT_RED));
     }
     None
@@ -665,12 +713,18 @@ fn pack_fields(ui: &mut Ui, form: &PackForm) -> Option<FormAct> {
             ui.end_row();
             a = a.or(pack_type_row(ui, form));
             ui.end_row();
+            a = a.or(pack_folder_row(ui, form));
+            ui.end_row();
             if form.level_labels().is_some() {
                 a = a.or(pack_level_row(ui, form));
                 ui.end_row();
             }
-            a = a.or(pack_folder_row(ui, form));
+            a = a.or(pack_age_row(ui, form));
             ui.end_row();
+            if form.age {
+                a = a.or(pack_pub_key_row(ui, form));
+                ui.end_row();
+            }
             a
         })
         .inner
@@ -717,16 +771,16 @@ fn pack_name_input(ui: &mut Ui, form: &PackForm, item_w: f32, h: f32) -> Respons
 }
 
 fn pack_folder_row(ui: &mut Ui, form: &PackForm) -> Option<FormAct> {
-    let hit = pack_label(ui, "Folder", form.focus == 3);
+    let hit = pack_label(ui, "Folder", form.focus == 2);
     let h = ui.spacing().interact_size.y;
     let r = ui
         .allocate_ui(vec2(PACK_FIELD_W, h), |ui| {
             ui.set_width(PACK_FIELD_W);
-            text_box(ui, &form.folder, form.focus == 3)
+            text_box(ui, &form.folder, form.focus == 2)
         })
         .inner;
     if hit || r.clicked() {
-        Some(FormAct::Pack(PackClick::Focus(3)))
+        Some(FormAct::Pack(PackClick::Focus(2)))
     } else {
         None
     }
@@ -749,7 +803,7 @@ fn pack_type_row(ui: &mut Ui, form: &PackForm) -> Option<FormAct> {
 }
 
 fn pack_level_row(ui: &mut Ui, form: &PackForm) -> Option<FormAct> {
-    let hit = pack_label(ui, "Compression", form.focus == 2);
+    let hit = pack_label(ui, "Compression", form.focus == 3);
     let Some(labels) = form.level_labels() else {
         return hit.then_some(FormAct::Pack(PackClick::CycleLevel));
     };
@@ -764,6 +818,186 @@ fn pack_level_row(ui: &mut Ui, form: &PackForm) -> Option<FormAct> {
     } else {
         None
     }
+}
+
+fn pack_age_row(ui: &mut Ui, form: &PackForm) -> Option<FormAct> {
+    let hit = pack_label(ui, "Encrypt with age", form.focus == 4);
+    let h = ui.spacing().interact_size.y;
+    let mut on = form.age;
+    let r = ui
+        .allocate_ui(vec2(PACK_FIELD_W, h), |ui| {
+            ui.set_width(PACK_FIELD_W);
+            ui.checkbox(&mut on, "")
+        })
+        .inner;
+    unfocus(&r);
+    if r.changed() {
+        Some(FormAct::Pack(PackClick::Age(on)))
+    } else if hit {
+        Some(FormAct::Pack(PackClick::ToggleAge))
+    } else {
+        None
+    }
+}
+
+fn pack_pub_key_row(ui: &mut Ui, form: &PackForm) -> Option<FormAct> {
+    let hit = pack_label(ui, "Public key", form.focus == 5);
+    let (act, r) = key_file_cell(ui, &form.pub_key, form.focus == 5, &form.pub_hist);
+    match act {
+        Some(KeyCellAct::Browse) => Some(FormAct::Pack(PackClick::BrowseKey)),
+        Some(KeyCellAct::Pick(i)) => Some(FormAct::Pack(PackClick::PickPubHistory(i))),
+        None if hit || r.clicked() => Some(FormAct::Pack(PackClick::Focus(5))),
+        None => None,
+    }
+}
+
+enum KeyCellAct {
+    Browse,
+    Pick(usize),
+}
+
+fn button_w(ui: &Ui, label: &str) -> f32 {
+    let font = egui::TextStyle::Button.resolve(ui.style());
+    let text = ui
+        .painter()
+        .layout_no_wrap(label.to_owned(), font, TEXT)
+        .size()
+        .x;
+    text + 2.0 * ui.spacing().button_padding.x + 2.0
+}
+
+/// Fixed PACK_FIELD_W cell: `[text_box][Browse (F2)][⏷]`; text box gets the remaining width.
+fn key_file_cell(
+    ui: &mut Ui,
+    l: &tc_core::cmdline::LineEdit,
+    focused: bool,
+    hist: &[std::path::PathBuf],
+) -> (Option<KeyCellAct>, Response) {
+    let h = ui.spacing().interact_size.y;
+    let gap = ui.spacing().item_spacing.x;
+    let bw = button_w(ui, "Browse (F2)");
+    let mw = button_w(ui, "⏷");
+    let item_w = (PACK_FIELD_W - bw - mw - 2.0 * gap).max(60.0);
+    let mut act = None;
+    let r = ui
+        .allocate_ui(vec2(PACK_FIELD_W, h), |ui| {
+            ui.set_width(PACK_FIELD_W);
+            ui.horizontal(|ui| {
+                let r = ui
+                    .allocate_ui(vec2(item_w, h), |ui| {
+                        ui.set_width(item_w);
+                        text_box(ui, l, focused)
+                    })
+                    .inner;
+                let br = ui
+                    .allocate_ui(vec2(bw, h), |ui| {
+                        ui.set_width(bw);
+                        pack_button(ui, "Browse (F2)")
+                    })
+                    .inner;
+                if br {
+                    act = Some(KeyCellAct::Browse);
+                }
+                ui.allocate_ui(vec2(mw, h), |ui| {
+                    ui.set_width(mw);
+                    key_hist_menu(ui, hist, &mut act);
+                });
+                r
+            })
+            .inner
+        })
+        .inner;
+    (act, r)
+}
+
+fn key_hist_menu(ui: &mut Ui, hist: &[std::path::PathBuf], act: &mut Option<KeyCellAct>) {
+    ui.menu_button("⏷", |ui| {
+        if hist.is_empty() {
+            ui.label(RichText::new("no earlier values").color(MUTED));
+        } else {
+            egui::ScrollArea::vertical()
+                .max_height(300.0)
+                .show(ui, |ui| {
+                    for (i, v) in hist.iter().enumerate() {
+                        if ui.button(v.to_string_lossy()).clicked() {
+                            *act = Some(KeyCellAct::Pick(i));
+                            ui.close();
+                        }
+                    }
+                });
+        }
+    })
+    .response
+    .on_hover_text("Earlier values (Ctrl+Up/Down)");
+}
+
+fn show_age_key(ctx: &Context, form: &AgeKeyForm, footer_top: f32) -> Option<FormAct> {
+    modal_above_footer(ctx, "age-key", footer_top, |ui| {
+        ui.set_width(560.0);
+        let x = title_bar(ui, "Decrypt age");
+        ui.label(RichText::new(form.subtitle()).color(MUTED));
+        let fields = age_key_fields(ui, form);
+        let error = pack_error(ui, form.error.as_deref());
+        let buttons = age_key_ok_cancel(ui, form.ok_label());
+        x.or(fields).or(error).or(buttons)
+    })
+}
+
+fn age_key_fields(ui: &mut Ui, form: &AgeKeyForm) -> Option<FormAct> {
+    egui::Grid::new("age-key-fields")
+        .num_columns(2)
+        .spacing(vec2(12.0, 6.0))
+        .show(ui, |ui| {
+            let mut a = age_identity_row(ui, form);
+            ui.end_row();
+            if form.has_folder() {
+                a = a.or(age_folder_row(ui, form));
+                ui.end_row();
+            }
+            a
+        })
+        .inner
+}
+
+fn age_identity_row(ui: &mut Ui, form: &AgeKeyForm) -> Option<FormAct> {
+    let hit = pack_label(ui, "Identity key", form.focus == 0);
+    let (act, r) = key_file_cell(ui, &form.key, form.focus == 0, &form.key_hist);
+    match act {
+        Some(KeyCellAct::Browse) => Some(FormAct::AgeKey(AgeKeyClick::Browse)),
+        Some(KeyCellAct::Pick(i)) => Some(FormAct::AgeKey(AgeKeyClick::PickKeyHistory(i))),
+        None if hit || r.clicked() => Some(FormAct::AgeKey(AgeKeyClick::Focus(0))),
+        None => None,
+    }
+}
+
+fn age_folder_row(ui: &mut Ui, form: &AgeKeyForm) -> Option<FormAct> {
+    let hit = pack_label(ui, "Folder", form.focus == 1);
+    let h = ui.spacing().interact_size.y;
+    let r = ui
+        .allocate_ui(vec2(PACK_FIELD_W, h), |ui| {
+            ui.set_width(PACK_FIELD_W);
+            text_box(ui, &form.folder, form.focus == 1)
+        })
+        .inner;
+    if hit || r.clicked() {
+        Some(FormAct::AgeKey(AgeKeyClick::Focus(1)))
+    } else {
+        None
+    }
+}
+
+fn age_key_ok_cancel(ui: &mut Ui, ok: &str) -> Option<FormAct> {
+    ui.separator();
+    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+        if pack_button(ui, ok) {
+            Some(FormAct::Key(KeyCode::Enter))
+        } else if pack_button(ui, "Cancel") {
+            Some(FormAct::Key(KeyCode::Esc))
+        } else {
+            None
+        }
+    })
+    .inner
 }
 
 /// Form as a label | widget grid, the focused row's label highlighted, and the error under it.

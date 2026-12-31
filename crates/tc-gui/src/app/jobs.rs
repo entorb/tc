@@ -8,7 +8,7 @@ use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::mpsc::{self, TryRecvError};
 use std::thread;
 use std::time::Instant;
-use tc_core::archive::Archive;
+use tc_core::archive::{AgeIdentities, Archive};
 use tc_core::{Error, hotlist, ops};
 
 impl App {
@@ -64,10 +64,19 @@ impl App {
 
     /// List an archive in a worker thread; `tick` opens it in `side`.
     pub(super) fn spawn_archive(&mut self, side: usize, file: PathBuf) {
+        self.spawn_archive_with(side, file, None);
+    }
+
+    pub(super) fn spawn_archive_with(
+        &mut self,
+        side: usize,
+        file: PathBuf,
+        ids: Option<Arc<AgeIdentities>>,
+    ) {
         let total = std::fs::metadata(&file).map_or(1, |m| m.len());
         let f = file.clone();
         self.spawn("Listing", file, total, false, move |progress, cancel| {
-            Done::Listed(side, Archive::open(&f, progress, cancel))
+            Done::Listed(side, Archive::open_with_age(&f, ids, progress, cancel))
         });
     }
 
@@ -236,7 +245,11 @@ impl App {
                 return;
             }
         };
-        let (exit, path) = (job.exit, job.path.clone());
+        let (exit, path, work_cancelled) = (
+            job.exit,
+            job.path.clone(),
+            job.cancel.load(Ordering::Relaxed),
+        );
         self.mode = Mode::Normal;
         match done {
             Done::Listed(side, Ok(archive)) => self.panels[side].open_archive(archive),
@@ -268,6 +281,7 @@ impl App {
             Done::Loaded(Err(e)) => self.mode = Mode::error(e.to_string()),
             Done::HostFiles(Some(host)) => self.paste_with(host),
             Done::HostFiles(None) => {}
+            Done::PackChecked(out) => self.pack_checked(out, work_cancelled),
             Done::Props(result) | Done::Packed(result) => {
                 let error = result.err().filter(|e| !matches!(e, Error::Cancelled));
                 self.finish(error.map(|e| e.to_string()));
