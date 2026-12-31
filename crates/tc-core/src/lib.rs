@@ -3,7 +3,7 @@
 use std::io;
 use std::path::PathBuf;
 
-pub mod archive;
+pub use tc_archive as archive;
 pub mod cmdline;
 pub mod edit;
 pub mod eta;
@@ -58,6 +58,18 @@ pub enum Error {
     Cancelled,
     #[error("text not representable in {0}, convert to UTF-8")]
     Unrepresentable(&'static str),
+}
+
+impl From<tc_archive::Error> for Error {
+    fn from(e: tc_archive::Error) -> Self {
+        match e {
+            tc_archive::Error::Io { path, source } => Self::Io { path, source },
+            tc_archive::Error::Archive(msg) => Self::Archive(msg),
+            tc_archive::Error::PasswordRequired => Self::PasswordRequired,
+            tc_archive::Error::BadPassword => Self::BadPassword,
+            tc_archive::Error::Cancelled => Self::Cancelled,
+        }
+    }
 }
 
 pub type Result<T> = std::result::Result<T, Error>;

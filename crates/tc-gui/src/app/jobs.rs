@@ -88,7 +88,7 @@ impl App {
         self.spawn("Listing", file, total, false, move |progress, cancel| {
             Done::Listed(
                 side,
-                Archive::open_with_keys(&f, ids, password, progress, cancel),
+                Archive::open_with_keys(&f, ids, password, progress, cancel).map_err(Error::from),
             )
         });
     }
@@ -112,7 +112,10 @@ impl App {
         }
         let total = entry.size;
         self.spawn("Extracting", fake, total, false, move |progress, cancel| {
-            Done::Extracted(arch.extract_temp(&inner, VIEW_CAP, progress, cancel))
+            Done::Extracted(
+                arch.extract_temp(&inner, VIEW_CAP, progress, cancel)
+                    .map_err(Error::from),
+            )
         });
     }
 

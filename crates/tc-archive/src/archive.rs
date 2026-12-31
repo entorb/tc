@@ -15,11 +15,9 @@ use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use crate::ops;
+use crate::{Error, Result, io_err};
 pub use tempfile::TempDir;
 use zeroize::Zeroize;
-
-use crate::panel::Entry;
-use crate::{Error, Result, io_err};
 
 mod age;
 mod cab;
@@ -187,6 +185,16 @@ impl fmt::Debug for ArchivePassword {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.write_str("<redacted>")
     }
+}
+
+/// Entry of an archive directory listing (`Archive::list`).
+#[derive(Debug, Clone)]
+pub struct Entry {
+    pub name: std::ffi::OsString,
+    pub is_dir: bool,
+    pub is_symlink: bool,
+    pub size: u64,
+    pub modified: Option<SystemTime>,
 }
 
 #[derive(Debug)]
@@ -732,8 +740,6 @@ impl Archive {
                 is_symlink: !dir && it.link,
                 size: if dir { 0 } else { it.size },
                 modified: it.modified,
-                link: None,
-                ignored: false,
             });
             if dir && !nested {
                 e.modified = it.modified;

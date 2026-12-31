@@ -10,7 +10,6 @@ use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use crate::{Error, Result, io_err};
 
 mod copy;
-pub(crate) use copy::is_special;
 use copy::{copy_file, copy_tree};
 
 /// Copy chunk: bounds memory and the delay until a cancel is noticed.
@@ -251,11 +250,7 @@ fn place(src: &Path, target: &Path, mv: bool, ctx: &mut Ctx) -> Result<()> {
 
 /// Open a file for reading; sockets, pipes and devices are refused (opening a FIFO blocks forever).
 pub fn open_regular(path: &Path) -> io::Result<fs::File> {
-    if fs::metadata(path).is_ok_and(|m| copy::is_special(&m)) {
-        let msg = "socket, pipe or device: no file content to read";
-        return Err(io::Error::new(io::ErrorKind::InvalidInput, msg));
-    }
-    fs::File::open(path)
+    tc_archive::ops::open_regular(path)
 }
 
 /// Target does not exist: plain move or copy.
@@ -293,7 +288,7 @@ fn replace(src: &Path, target: &Path, mv: bool, p: &Progress) -> Result<()> {
         .map_err(io_err(parent))?;
     let tmp = dir.path().join(target.file_name().unwrap_or_default());
     let meta = fs::symlink_metadata(src).map_err(io_err(src))?;
-    if copy::is_special(&meta) {
+    if tc_archive::ops::is_special(&meta) {
         // a FIFO would block the open forever; the existing target stays
         return Err(Error::Special(src.to_owned()));
     }

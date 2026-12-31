@@ -345,7 +345,19 @@ impl Panel {
     /// Archive directory listing, sorted like a real one; always has "..".
     fn archive_entries(&self) -> Option<Vec<Entry>> {
         let (a, sub) = self.archive.as_ref()?;
-        let mut e = a.list(sub);
+        let mut e: Vec<Entry> = a
+            .list(sub)
+            .into_iter()
+            .map(|e| Entry {
+                name: e.name,
+                is_dir: e.is_dir,
+                is_symlink: e.is_symlink,
+                size: e.size,
+                modified: e.modified,
+                link: None,
+                ignored: false,
+            })
+            .collect();
         sort_entries(&mut e, self.sort);
         e.insert(0, Entry::parent());
         Some(e)

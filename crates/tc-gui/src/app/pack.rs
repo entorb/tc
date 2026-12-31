@@ -853,7 +853,10 @@ impl App {
             u64::MAX,
             false,
             move |progress, cancel| {
-                Done::Packed(archive::pack(&srcs, &dest, opts, progress, cancel))
+                Done::Packed(
+                    archive::pack(&srcs, &dest, opts, progress, cancel)
+                        .map_err(tc_core::Error::from),
+                )
             },
         );
     }

@@ -10,6 +10,7 @@ use std::sync::{Mutex, mpsc};
 use super::CHUNK;
 use super::{Progress, platform};
 use crate::{Error, Result, io_err};
+use tc_archive::ops::is_special;
 
 /// Files copied at once inside one tree: hides per-file latency (open/close, antivirus scans on
 /// Windows, network mounts), which dominates for many small files.
@@ -149,21 +150,6 @@ fn copy_leaf(
         })
     } else {
         p.retry(src, || copy_file(src, dst, meta, p, false))
-    }
-}
-
-/// Socket, FIFO or device: opening one fails or blocks forever, its content is not a file.
-pub(crate) fn is_special(meta: &fs::Metadata) -> bool {
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::FileTypeExt;
-        let t = meta.file_type();
-        t.is_socket() || t.is_fifo() || t.is_block_device() || t.is_char_device()
-    }
-    #[cfg(not(unix))]
-    {
-        let _ = meta;
-        false
     }
 }
 

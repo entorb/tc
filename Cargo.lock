@@ -5278,34 +5278,45 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "adb6935a6f5c20170eeceb1a3835a49e12e19d792f6dd344ccc76a985ca5a6ca"
 
 [[package]]
-name = "tc-core"
+name = "tc-archive"
 version = "0.1.0"
 dependencies = [
  "age",
  "brotli",
  "bzip2",
  "cab",
- "chardetng",
- "encoding_rs",
  "flate2",
- "ignore",
  "jiff",
  "lz4_flex",
  "lzma-rust2",
  "lzxd",
  "rars",
+ "ruzstd",
+ "sevenz-rust2",
+ "tar",
+ "tempfile",
+ "thiserror 2.0.21",
+ "zeroize",
+ "zip",
+]
+
+[[package]]
+name = "tc-core"
+version = "0.1.0"
+dependencies = [
+ "chardetng",
+ "encoding_rs",
+ "ignore",
+ "jiff",
  "regex",
  "ropey",
  "rustix 1.1.6",
- "ruzstd",
- "sevenz-rust2",
  "sysinfo",
- "tar",
+ "tc-archive",
  "tempfile",
  "thiserror 2.0.21",
  "trash",
  "windows-sys 0.101.0",
- "zeroize",
  "zip",
 ]
 

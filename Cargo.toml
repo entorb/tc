@@ -22,6 +22,8 @@ opt-level = "s"
 
 [profile.release.package.tc-core]
 opt-level = 3
+[profile.release.package.tc-archive]
+opt-level = 3
 [profile.release.package.regex-automata]
 opt-level = 3
 [profile.release.package.regex-syntax]
