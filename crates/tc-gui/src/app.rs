@@ -919,9 +919,7 @@ impl App {
             KeyCode::Enter | KeyCode::Backspace => {
                 let archive = panel
                     .current()
-                    .filter(|e| code == KeyCode::Enter && !e.is_dir && panel.archive().is_none())
-                    .filter(|_| panel.remote().is_none())
-                    .filter(|e| Format::detect(Path::new(&e.name)).is_some())
+                    .filter(|e| code == KeyCode::Enter && panel.browses_archive(e))
                     .map(|e| panel.path().join(&e.name));
                 if let Some(file) = archive {
                     return self.open_archive_path(self.active, file);
@@ -985,11 +983,7 @@ impl App {
             }
             return;
         }
-        if panel.remote().is_none()
-            && let Some(entry) = panel.current()
-            && !entry.is_dir
-            && Format::detect(Path::new(&entry.name)).is_some()
-        {
+        if let Some(entry) = panel.current().filter(|e| panel.browses_archive(e)) {
             let file = panel.path().join(&entry.name);
             return self.open_archive_path(other, file);
         }

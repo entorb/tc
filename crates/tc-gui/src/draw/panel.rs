@@ -1,10 +1,10 @@
 use super::widgets::{cell, line_edit};
-use super::{ACCENT, LINK, Look, MARK, MUTED, TEXT, icons};
+use super::{ACCENT, ARCHIVE, LINK, Look, MARK, MUTED, TEXT, icons};
 use eframe::egui::{
     self, Align, Button, Color32, Label, Layout, RichText, Sense, Stroke, TextStyle, Ui,
 };
 use egui_extras::{Column, TableBuilder};
-use tc_core::panel::SortKey;
+use tc_core::panel::{Panel, SortKey};
 use tc_gui::app::{App, ENTRY_MENU, Mode};
 use tc_gui::fmt::{entry_cols, panel_info, panel_title};
 use tc_gui::{KeyCode, KeyEvent, KeyModifiers};
@@ -73,7 +73,7 @@ pub(super) fn draw_panel(
                     body.rows(row_h, panel.entries().len(), |row| {
                         let idx = row.index();
                         let e = &panel.entries()[idx];
-                        let color = entry_color(panel.is_selected(e), e);
+                        let color = entry_color(panel, e);
                         let cols = entry_cols(app, i, e, today);
                         let cursor_row = active && idx == cursor;
                         entry_row(row, (e.is_dir, color, cols), cursor_row, mods, &mut action);
@@ -219,13 +219,15 @@ fn sort_title(
     }
 }
 
-fn entry_color(selected: bool, e: &tc_core::panel::Entry) -> Color32 {
-    if selected {
+fn entry_color(panel: &Panel, e: &tc_core::panel::Entry) -> Color32 {
+    if panel.is_selected(e) {
         MARK
     } else if e.ignored {
         MUTED
     } else if e.is_symlink {
         LINK
+    } else if panel.browses_archive(e) {
+        ARCHIVE
     } else if e.is_dir {
         Color32::WHITE
     } else {
@@ -293,4 +295,36 @@ fn click_mods(m: egui::Modifiers) -> KeyModifiers {
         out |= KeyModifiers::CONTROL;
     }
     out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn archive_color_yields_to_selection_ignore_and_symlink() {
+        let tmp = tempfile::tempdir().unwrap();
+        std::fs::write(tmp.path().join("a.zip"), b"").unwrap();
+        std::fs::write(tmp.path().join("a.txt"), b"").unwrap();
+        std::fs::create_dir(tmp.path().join("d.zip")).unwrap();
+        let mut p = Panel::open(tmp.path()).unwrap();
+        let get =
+            |p: &Panel, name: &str| p.entries().iter().find(|e| e.name == name).unwrap().clone();
+        let zip = get(&p, "a.zip");
+        assert_eq!(entry_color(&p, &zip), ARCHIVE);
+        assert_eq!(entry_color(&p, &get(&p, "a.txt")), TEXT);
+        assert_eq!(entry_color(&p, &get(&p, "d.zip")), Color32::WHITE);
+
+        let mut ignored = zip.clone();
+        ignored.ignored = true;
+        assert_eq!(entry_color(&p, &ignored), MUTED);
+        let mut symlink = zip.clone();
+        symlink.is_symlink = true;
+        assert_eq!(entry_color(&p, &symlink), LINK);
+
+        let idx = p.entries().iter().position(|e| e.name == "a.zip").unwrap();
+        p.set_cursor(idx);
+        p.toggle_select();
+        assert_eq!(entry_color(&p, &get(&p, "a.zip")), MARK);
+    }
 }

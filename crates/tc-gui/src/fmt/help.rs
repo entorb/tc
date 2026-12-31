@@ -105,6 +105,8 @@ Shift+F10       the right-click menu by keyboard
 == Colors ==
 Dim entries     git-ignored (.gitignore, info/exclude, global
                 excludes) and .git dirs; local panels only
+Green entries   archive Enter / Right opens as directory
+                (zip, tar*, gz, bz2, xz, age; local only)
 
 == Selection ==
 Insert          select entry, cursor moves down

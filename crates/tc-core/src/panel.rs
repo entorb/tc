@@ -8,7 +8,7 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, SystemTime};
 
-use crate::archive::Archive;
+use crate::archive::{Archive, Format};
 use crate::vfs::{Remote, Side, rpath};
 use crate::{Result, io_err};
 
@@ -268,6 +268,14 @@ impl Panel {
 
     pub fn archive(&self) -> Option<&Arc<Archive>> {
         self.archive.as_ref().map(|(a, _)| a)
+    }
+
+    /// Enter / Right opens `e` as an archive directory in this panel (local, not inside an archive, archive suffix).
+    pub fn browses_archive(&self, e: &Entry) -> bool {
+        !e.is_dir
+            && self.archive.is_none()
+            && self.remote.is_none()
+            && Format::detect(Path::new(&e.name)).is_some()
     }
 
     /// Panel header: the path, inside an archive `file.zip:/sub`, remote `sftp://host/dir`.
@@ -909,6 +917,43 @@ mod tests {
         assert!(p.archive().is_none());
         assert_eq!(p.current().unwrap().name, "a.zip");
         assert_eq!(p.path(), std::path::absolute(tmp.path()).unwrap());
+    }
+
+    #[test]
+    fn browses_archive_only_local_not_nested() {
+        use std::io::Write;
+        use std::sync::atomic::{AtomicBool, AtomicU64};
+        let tmp = tempfile::tempdir().unwrap();
+        let zip = tmp.path().join("a.zip");
+        let mut z = zip::ZipWriter::new(fs::File::create(&zip).unwrap());
+        let o = zip::write::SimpleFileOptions::default();
+        z.start_file("inner.zip", o).unwrap();
+        z.write_all(b"x").unwrap();
+        z.finish().unwrap();
+        fs::write(tmp.path().join("a.txt"), "").unwrap();
+        fs::create_dir(tmp.path().join("d.zip")).unwrap();
+        let mut p = Panel::open(tmp.path()).unwrap();
+        let find = |p: &Panel, name: &str| {
+            p.entries()
+                .iter()
+                .find(|e| e.name == name)
+                .unwrap_or_else(|| panic!("missing {name}"))
+                .clone()
+        };
+        assert!(p.browses_archive(&find(&p, "a.zip")));
+        assert!(!p.browses_archive(&find(&p, "a.txt")));
+        assert!(!p.browses_archive(&find(&p, "d.zip")));
+
+        let m = crate::vfs::mem::Mem::new();
+        m.put("/r.zip", b"x");
+        let mut rp = Panel::open(tmp.path()).unwrap();
+        rp.open_remote(m, "/".into()).unwrap();
+        settle(&mut rp);
+        assert!(!rp.browses_archive(&find(&rp, "r.zip")));
+
+        let a = Archive::open(&zip, &AtomicU64::new(0), &AtomicBool::new(false)).unwrap();
+        p.open_archive(a);
+        assert!(!p.browses_archive(&find(&p, "inner.zip")));
     }
 
     #[cfg(unix)]
