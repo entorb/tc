@@ -295,6 +295,7 @@ impl App {
             Done::HostFiles(Some(host)) => self.paste_with(host),
             Done::HostFiles(None) => {}
             Done::PackChecked(out) => self.pack_checked(out, work_cancelled),
+            Done::AgeKeyChecked(out) => self.age_key_checked(out, work_cancelled),
             Done::PasswordProbed(out) => self.password_probed(out, work_cancelled, &path),
             Done::PasswordChecked(out) => self.password_checked(out, work_cancelled),
             Done::Props(result) | Done::Packed(result) => {

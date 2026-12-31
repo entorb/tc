@@ -28,6 +28,9 @@ pub struct PasswordForm {
     pub(super) targets: Vec<PathBuf>,
     pub(super) encrypted: Vec<PathBuf>,
     pub(super) age_ids: Option<Arc<AgeIdentities>>,
+    /// Exact folder path while `folder.text` equals `folder_display` (may be non-UTF-8).
+    folder_path: PathBuf,
+    folder_display: String,
 }
 
 impl PasswordForm {
@@ -83,6 +86,14 @@ impl PasswordForm {
         masked
     }
 
+    pub(super) fn folder_source(&self) -> PathBuf {
+        if self.folder.text == self.folder_display {
+            self.folder_path.clone()
+        } else {
+            PathBuf::from(&self.folder.text)
+        }
+    }
+
     fn row_count(&self) -> usize {
         if self.has_folder() { 2 } else { 1 }
     }
@@ -98,8 +109,8 @@ pub(super) struct PasswordProbeOut {
     pub purpose: PasswordPurpose,
     pub targets: Vec<PathBuf>,
     pub age_ids: Option<Arc<AgeIdentities>>,
-    /// Folder text already confirmed by the age prompt (`None` when not asked yet).
-    pub folder: Option<String>,
+    /// Folder path already confirmed by the age prompt (`None` when not asked yet).
+    pub folder: Option<PathBuf>,
     pub result: tc_core::Result<Vec<PathBuf>>,
 }
 
@@ -184,7 +195,7 @@ impl App {
         purpose: PasswordPurpose,
         targets: Vec<PathBuf>,
         age_ids: Option<Arc<AgeIdentities>>,
-        folder: Option<String>,
+        folder: Option<PathBuf>,
     ) {
         let probe_files: Vec<PathBuf> = targets.iter().filter(|f| is_pw_path(f)).cloned().collect();
         let path = targets.first().cloned().unwrap_or_default();
@@ -214,14 +225,15 @@ impl App {
             self.no_password_needed(out.purpose, out.targets, out.age_ids, out.folder);
             return;
         }
-        let folder_text = out
-            .folder
-            .unwrap_or_else(|| self.pack_dir().to_string_lossy().into_owned());
+        let folder_path = out.folder.unwrap_or_else(|| self.pack_dir());
+        let folder_display = folder_path.to_string_lossy().into_owned();
         let mut password = LineEdit::default();
         password.secret = true;
         self.mode = Mode::Password(Box::new(PasswordForm {
             password,
-            folder: LineEdit::from(folder_text),
+            folder: LineEdit::from(folder_display.clone()),
+            folder_path,
+            folder_display,
             focus: 0,
             error: None,
             purpose: out.purpose,
@@ -236,7 +248,7 @@ impl App {
         purpose: PasswordPurpose,
         targets: Vec<PathBuf>,
         age_ids: Option<Arc<AgeIdentities>>,
-        folder: Option<String>,
+        folder: Option<PathBuf>,
     ) {
         match purpose {
             PasswordPurpose::Open { side } => {
@@ -245,8 +257,8 @@ impl App {
                 }
             }
             PasswordPurpose::UnpackTo => {
-                if let Some(text) = folder {
-                    let dir = self.panels[self.active].path().join(text);
+                if let Some(path) = folder {
+                    let dir = self.panels[self.active].path().join(path);
                     self.spawn_unpack_to(targets, Some(dir), age_ids, None, Vec::new());
                 } else {
                     let text = self.pack_dir().to_string_lossy().into_owned();
@@ -365,7 +377,7 @@ impl App {
             }
             PasswordPurpose::UnpackHere | PasswordPurpose::UnpackTo => {
                 let dest = if form.has_folder() {
-                    Some(self.panels[self.active].path().join(&form.folder.text))
+                    Some(self.panels[self.active].path().join(form.folder_source()))
                 } else {
                     None
                 };
@@ -1051,5 +1063,90 @@ ac1d77565103050400
         key(&mut app, KeyCode::Enter);
         wait(&mut app);
         assert!(right.path().join("dir2").join("file2").is_file());
+    }
+
+    #[cfg(unix)] // non-UTF-8 folder bytes through age -> password and age -> direct paths
+    #[test]
+    fn mixed_unpack_preserves_non_utf8_folder_across_password_prompt() {
+        use age::secrecy::ExposeSecret;
+        use std::ffi::OsStr;
+        use std::os::unix::ffi::OsStrExt;
+
+        let tmp = tempfile::tempdir().unwrap();
+        let weird1 = tmp.path().join(OsStr::from_bytes(b"pw-out-\xff"));
+        if fs::create_dir(&weird1).is_err() || fs::write(weird1.join("probe"), b"").is_err() {
+            return; // APFS refuses non-UTF-8 names
+        }
+        fs::remove_file(weird1.join("probe")).unwrap();
+        let left = tmp.path().join("src");
+        fs::create_dir(&left).unwrap();
+
+        #[allow(deprecated)]
+        let sk = ::age::x25519::Identity::generate();
+        let key_path = left.join("id.key");
+        let pub_path = left.join("id.pub");
+        fs::write(&key_path, format!("{}\n", sk.to_string().expose_secret())).unwrap();
+        fs::write(&pub_path, format!("{}\n", sk.to_public())).unwrap();
+        let note = tmp.path().join("notes.txt");
+        fs::write(&note, b"age secret body").unwrap();
+        pack_one_age(&note, &left.join("notes.txt.age"), &pub_path);
+        fs::write(left.join("enc.rar"), unhex(RAR4_DATA_ENC)).unwrap();
+
+        let mut app = two_panels(&left, &weird1);
+        settle(&mut app);
+        for name in ["enc.rar", "notes.txt.age"] {
+            cursor_on(&mut app, name);
+            key(&mut app, KeyCode::Insert);
+        }
+        with(&mut app, KeyCode::F(6), KeyModifiers::ALT);
+        assert!(matches!(&app.mode, crate::app::Mode::AgeKey(f) if f.folder_source() == weird1));
+        app.age_file_picks.push_back(Some(key_path.clone()));
+        key(&mut app, KeyCode::F(2));
+        key(&mut app, KeyCode::Enter);
+        wait(&mut app);
+        assert!(matches!(&app.mode, crate::app::Mode::Password(f) if f.folder_source() == weird1));
+        assert!(pw_form(&app).folder.text.contains('\u{fffd}'));
+
+        type_text(&mut app, "password");
+        wait(&mut app);
+        settle(&mut app);
+        assert_eq!(fs::read(weird1.join("file1.txt")).unwrap(), b"file1\n");
+        assert_eq!(
+            fs::read(weird1.join("notes.txt")).unwrap(),
+            b"age secret body"
+        );
+
+        // Mixed age + UNENCRYPTED password-format archive takes no_password_needed path.
+        let weird2 = tmp.path().join(OsStr::from_bytes(b"no-pw-out-\xfe"));
+        fs::create_dir(&weird2).unwrap();
+        fs::write(left.join("plain.7z"), unhex(SEVENZ_COPY)).unwrap();
+        let note2 = tmp.path().join("notes2.txt");
+        fs::write(&note2, b"second body").unwrap();
+        pack_one_age(&note2, &left.join("notes2.txt.age"), &pub_path);
+
+        app.panels[1] = tc_core::panel::Panel::open(&weird2).unwrap();
+        app.panels[0].unselect_all();
+        for name in ["plain.7z", "notes2.txt.age"] {
+            cursor_on(&mut app, name);
+            key(&mut app, KeyCode::Insert);
+        }
+        with(&mut app, KeyCode::F(6), KeyModifiers::ALT);
+        assert!(matches!(&app.mode, crate::app::Mode::AgeKey(f) if f.folder_source() == weird2));
+        app.age_file_picks.push_back(Some(key_path));
+        key(&mut app, KeyCode::F(2));
+        key(&mut app, KeyCode::Enter);
+        wait(&mut app);
+        settle(&mut app);
+        assert!(weird2.join("copy.txt").is_file());
+        assert_eq!(fs::read(weird2.join("notes2.txt")).unwrap(), b"second body");
+
+        for e in fs::read_dir(tmp.path()).unwrap() {
+            let name = e.unwrap().file_name();
+            let bytes = name.as_os_str().as_bytes();
+            assert!(
+                !bytes.windows(3).any(|w| w == b"\xef\xbf\xbd"),
+                "lossy U+FFFD directory created: {name:?}"
+            );
+        }
     }
 }

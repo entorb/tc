@@ -352,7 +352,12 @@ impl App {
                 self.mode = Mode::Transfer(op, targets, LineEdit::from(text));
             }
             _ => {
-                let text = self.other_dir().display().to_string();
+                let mut text = self.other_dir().display().to_string();
+                // A multi-file default is a directory, not a typed file name: keep a trailing
+                // separator so `trim_file_name` never touches folder names (even with a space).
+                if !text.ends_with(std::path::is_separator) {
+                    text.push(std::path::MAIN_SEPARATOR);
+                }
                 self.mode = Mode::Transfer(op, targets, LineEdit::from(text));
             }
         }
@@ -1051,6 +1056,41 @@ mod tests {
             app.panels[0].selection_info().0,
             0,
             "marking cleared after copy"
+        );
+    }
+
+    #[test]
+    fn multi_file_default_keeps_directory_with_trailing_space() {
+        let left = tempfile::tempdir().unwrap();
+        let base = tempfile::tempdir().unwrap();
+        let dest_space = base.path().join("dest ");
+        std::fs::create_dir(&dest_space).unwrap();
+        for f in ["a.txt", "b.txt"] {
+            std::fs::write(left.path().join(f), f.as_bytes()).unwrap();
+        }
+        let mut app = two_panels(left.path(), &dest_space);
+        settle(&mut app);
+        key(&mut app, KeyCode::Down); // a.txt
+        key(&mut app, KeyCode::Char(' ')); // mark a.txt, move to b.txt
+        key(&mut app, KeyCode::Char(' ')); // mark b.txt
+        assert_eq!(app.panels[0].selection_info().0, 2);
+
+        key(&mut app, KeyCode::F(5));
+        let Mode::Transfer(Op::Copy, _, l) = &app.mode else {
+            panic!("no copy prompt");
+        };
+        assert_eq!(
+            l.text,
+            format!("{}{}", dest_space.display(), std::path::MAIN_SEPARATOR)
+        );
+        key(&mut app, KeyCode::Enter);
+        wait(&mut app);
+        settle(&mut app);
+        assert_eq!(std::fs::read(dest_space.join("a.txt")).unwrap(), b"a.txt");
+        assert_eq!(std::fs::read(dest_space.join("b.txt")).unwrap(), b"b.txt");
+        assert!(
+            !base.path().join("dest").exists(),
+            "trimmed sibling created"
         );
     }
 }

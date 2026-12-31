@@ -461,7 +461,7 @@ saved to settings (age_key lines) on OK only; key contents are
 never stored. Esc / F10 / Cancel save nothing.
 
 == Run ==
-Open (F4, Enter, Right or double-click in a panel): opens the .age
+Open (Enter, Right or double-click in a panel): opens the .age
 archive in a read-only panel after the key check; view entries
 with F3/F4 and copy out with F5 (Ctrl+R inside the panel does not
 ask again; Backspace on .. leaves the archive to the real folder).

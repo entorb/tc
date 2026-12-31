@@ -1,10 +1,11 @@
 //! age key prompts (open / unpack `.age`), native key file pickers, key history stepping.
 
 use super::widgets::{edit_key, step_focus};
-use super::{App, Mode, PackForm, PasswordPurpose, is_pw_path};
+use super::{App, Done, Mode, PackForm, PasswordPurpose, is_pw_path};
 use crate::{KeyCode, KeyEvent, KeyModifiers};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 use tc_core::archive::{AgeIdentities, Format};
 use tc_core::cmdline::LineEdit;
 
@@ -26,6 +27,10 @@ pub struct AgeKeyForm {
     /// `key.text == key_display`; once the user edits the text, the text is the path.
     key_path: PathBuf,
     key_display: String,
+    /// Exact destination folder from prefill (`folder` shows its lossy text); used while
+    /// `folder.text == folder_display`, once edited the typed text is the path.
+    folder_path: PathBuf,
+    folder_display: String,
     pub(super) purpose: AgeKeyPurpose,
     pub(super) targets: Vec<PathBuf>,
 }
@@ -76,6 +81,14 @@ impl AgeKeyForm {
         self.key_display = display;
         self.key_path = path;
         self.error = None;
+    }
+
+    pub(super) fn folder_source(&self) -> PathBuf {
+        if self.folder.text == self.folder_display {
+            self.folder_path.clone()
+        } else {
+            PathBuf::from(&self.folder.text)
+        }
     }
 
     fn row_count(&self) -> usize {
@@ -139,6 +152,32 @@ fn pick_native(app: &App, title: &str, current: &str) -> Option<PathBuf> {
         .pick_file()
 }
 
+pub(in crate::app) struct AgeKeyCheckOut {
+    pub form: Box<AgeKeyForm>,
+    pub key_path: PathBuf,
+    /// `Ok(Some(ids))`: all prechecks passed; `Ok(None)`: cancelled; `Err(msg)`: validation error.
+    pub result: Result<Option<Arc<AgeIdentities>>, String>,
+}
+
+fn age_precheck(
+    key_path: &Path,
+    targets: &[PathBuf],
+    cancel: &AtomicBool,
+) -> Result<Option<Arc<AgeIdentities>>, String> {
+    if cancel.load(Ordering::Relaxed) {
+        return Ok(None);
+    }
+    let ids = Arc::new(AgeIdentities::from_file(key_path).map_err(|e| e.to_string())?);
+    for f in targets.iter().filter(|f| is_age_path(f)) {
+        if cancel.load(Ordering::Relaxed) {
+            return Ok(None);
+        }
+        ids.check_archive(f)
+            .map_err(|e| format!("{}: {e}", f.display()))?;
+    }
+    Ok(Some(ids))
+}
+
 impl App {
     pub(super) fn open_archive_path(&mut self, side: usize, file: PathBuf) {
         if is_age_path(&file) {
@@ -158,7 +197,9 @@ impl App {
             .map(|p| p.to_string_lossy().into_owned())
             .unwrap_or_default();
         let key = LineEdit::from(key_display.clone());
-        let folder = LineEdit::from(self.pack_dir().to_string_lossy().into_owned());
+        let folder_path = self.pack_dir();
+        let folder_display = folder_path.to_string_lossy().into_owned();
+        let folder = LineEdit::from(folder_display.clone());
         let key_hist = self.age_key_hist.iter().rev().cloned().collect();
         self.mode = Mode::AgeKey(Box::new(AgeKeyForm {
             key,
@@ -168,6 +209,8 @@ impl App {
             error: None,
             key_path,
             key_display,
+            folder_path,
+            folder_display,
             purpose,
             targets,
         }));
@@ -200,13 +243,7 @@ impl App {
     pub(super) fn age_key_key(&mut self, key: KeyEvent, mut form: Box<AgeKeyForm>) {
         match key.code {
             KeyCode::Esc | KeyCode::F(10) => return,
-            KeyCode::Enter | KeyCode::F(4) => {
-                if let Err(msg) = self.age_key_confirm(&form) {
-                    form.error = Some(msg);
-                    self.mode = Mode::AgeKey(form);
-                }
-                return;
-            }
+            KeyCode::Enter | KeyCode::F(4) => return self.age_key_confirm(form),
             KeyCode::F(2) if form.focus == 0 => self.browse_age_key(&mut form),
             KeyCode::Up | KeyCode::Down
                 if form.focus == 0 && key.modifiers.contains(KeyModifiers::CONTROL) =>
@@ -272,45 +309,89 @@ impl App {
         }
     }
 
-    fn age_key_confirm(&mut self, form: &AgeKeyForm) -> Result<(), String> {
+    fn age_key_confirm(&mut self, mut form: Box<AgeKeyForm>) {
         let key_path = form.key_source();
         if key_path.as_os_str().is_empty() {
-            return Err("Identity key file is required".into());
+            form.error = Some("Identity key file is required".into());
+            self.mode = Mode::AgeKey(form);
+            return;
         }
         if form.has_folder() && form.folder.text.is_empty() {
-            return Err("Folder is empty".into());
+            form.error = Some("Folder is empty".into());
+            self.mode = Mode::AgeKey(form);
+            return;
         }
-        let ids = Arc::new(AgeIdentities::from_file(&key_path).map_err(|e| e.to_string())?);
-        // precheck every .age header before anything is written or unpacked
-        for f in form.targets.iter().filter(|f| is_age_path(f)) {
-            ids.check_archive(f)
-                .map_err(|e| format!("{}: {e}", f.display()))?;
+        form.error = None;
+        let targets = form.targets.clone();
+        // Identity file and every .age header may sit on a slow mount: read them in a worker
+        // so input handling, repaint and Esc stay responsive. Extraction starts only on OK
+        // once every precheck has succeeded in `age_key_checked`.
+        self.spawn(
+            "Checking",
+            key_path.clone(),
+            u64::MAX,
+            false,
+            move |_, cancel| {
+                Done::AgeKeyChecked(AgeKeyCheckOut {
+                    form,
+                    key_path: key_path.clone(),
+                    result: age_precheck(&key_path, &targets, cancel),
+                })
+            },
+        );
+    }
+
+    pub(super) fn age_key_checked(&mut self, out: AgeKeyCheckOut, cancelled: bool) {
+        let AgeKeyCheckOut {
+            mut form,
+            key_path,
+            result,
+        } = out;
+        if cancelled {
+            self.mode = Mode::AgeKey(form);
+            return;
         }
+        let ids = match result {
+            Ok(Some(ids)) => ids,
+            Ok(None) => {
+                self.mode = Mode::AgeKey(form);
+                return;
+            }
+            Err(msg) => {
+                form.error = Some(msg);
+                self.mode = Mode::AgeKey(form);
+                return;
+            }
+        };
         self.remember_age_keys(Some(&key_path));
+        self.age_key_start(form, ids);
+    }
+
+    fn age_key_start(&mut self, form: Box<AgeKeyForm>, ids: Arc<AgeIdentities>) {
         match form.purpose {
             AgeKeyPurpose::Open { side } => {
-                let Some(file) = form.targets.first().cloned() else {
-                    return Err("No archive to open".into());
-                };
-                self.spawn_archive_with(side, file, Some(ids));
+                if let Some(file) = form.targets.first().cloned() {
+                    self.spawn_archive_with(side, file, Some(ids));
+                } else {
+                    self.mode = Mode::error("No archive to open".into());
+                }
             }
             AgeKeyPurpose::UnpackHere | AgeKeyPurpose::UnpackTo => {
                 if form.targets.iter().any(|f| is_pw_path(f))
                     && let Some(pw_purpose) = Self::unpack_purpose(form.purpose)
                 {
-                    let folder = form.has_folder().then(|| form.folder.text.clone());
+                    let folder = form.has_folder().then(|| form.folder_source());
                     self.probe_passwords(pw_purpose, form.targets.clone(), Some(ids), folder);
                 } else {
-                    self.age_spawn_unpack(form, ids);
+                    self.age_spawn_unpack(&form, ids);
                 }
             }
         }
-        Ok(())
     }
 
     fn age_spawn_unpack(&mut self, form: &AgeKeyForm, ids: Arc<AgeIdentities>) {
         let dest = if form.has_folder() {
-            Some(self.panels[self.active].path().join(&form.folder.text))
+            Some(self.panels[self.active].path().join(form.folder_source()))
         } else {
             None
         };
@@ -813,6 +894,11 @@ mod tests {
         app.set_line(k2.to_string_lossy().into_owned(), 0);
         key(&mut app, KeyCode::Enter);
         assert!(
+            matches!(app.mode, Mode::Work(_)),
+            "precheck must run in worker"
+        );
+        wait(&mut app);
+        assert!(
             matches!(&app.mode, Mode::AgeKey(f) if f.error.as_deref().is_some_and(|e| e.contains("box.tar.gz.age")))
         );
         assert!(app.panels[0].archive().is_none());
@@ -1002,6 +1088,7 @@ mod tests {
         // wrong for item #2: inline error names it, NOTHING extracted (not even 00-plain.zip)
         app.set_line(k1.to_string_lossy().into_owned(), 0);
         key(&mut app, KeyCode::Enter);
+        wait(&mut app);
         assert!(
             matches!(&app.mode, Mode::AgeKey(f) if f.error.as_deref().is_some_and(|e| e.contains("02-b.tar.xz.age"))),
             "expected inline error naming failing second .age"
@@ -1345,5 +1432,116 @@ mod tests {
                 .count(),
             1
         );
+    }
+
+    #[test]
+    fn age_key_precheck_worker_retains_form_on_error_and_esc_cancel_keeps_history() {
+        let tmp = tempfile::tempdir().unwrap();
+        let src = tmp.path().join("src");
+        let dst = tmp.path().join("dst");
+        fs::create_dir(&src).unwrap();
+        fs::create_dir(&dst).unwrap();
+        let (k1, p1) = keys(tmp.path(), "k1");
+        let (k2, _p2) = keys(tmp.path(), "k2");
+        let note = src.join("notes.txt");
+        fs::write(&note, b"worker precheck body").unwrap();
+        let arc = src.join("notes.txt.age");
+        pack_age(&[note], &arc, Format::SingleAge, &p1);
+
+        let mut app = two_panels(&src, &dst);
+        settle(&mut app);
+        app.config_dir = Some(tmp.path().join("cfg"));
+        cursor_on(&mut app, "notes.txt.age");
+        key(&mut app, KeyCode::Enter);
+        assert!(matches!(app.mode, Mode::AgeKey(_)));
+
+        // Wrong key: key-file/header reads run in worker; error returns to retained form.
+        app.set_line(k2.to_string_lossy().into_owned(), 0);
+        key(&mut app, KeyCode::Enter);
+        assert!(matches!(app.mode, Mode::Work(_)));
+        wait(&mut app);
+        assert!(
+            matches!(&app.mode, Mode::AgeKey(f)
+                if f.error.is_some() && f.key.text == k2.to_string_lossy()),
+            "expected retained form with inline error"
+        );
+        assert!(app.age_key_hist.is_empty());
+        assert!(!tmp.path().join("cfg/settings").exists());
+
+        // Esc during Checking worker restores clean form without saving keys or unpacking.
+        app.set_line(k1.to_string_lossy().into_owned(), 0);
+        key(&mut app, KeyCode::Enter);
+        assert!(matches!(app.mode, Mode::Work(_)));
+        key(&mut app, KeyCode::Esc);
+        assert!(matches!(app.mode, Mode::Work(_)));
+        wait(&mut app);
+        assert!(
+            matches!(&app.mode, Mode::AgeKey(f) if f.error.is_none()),
+            "cancelled precheck did not return clean retained form"
+        );
+        assert!(app.age_key_hist.is_empty());
+        assert!(app.panels[0].archive().is_none());
+        assert!(!tmp.path().join("cfg/settings").exists());
+        assert_eq!(count_dir(&dst), 0);
+    }
+
+    #[cfg(unix)] // non-UTF-8 folder bytes
+    #[test]
+    fn age_unpack_keeps_non_utf8_folder_path_unless_text_edited() {
+        use std::ffi::OsStr;
+        use std::os::unix::ffi::OsStrExt;
+
+        let tmp = tempfile::tempdir().unwrap();
+        let weird_dst = tmp.path().join(OsStr::from_bytes(b"dest-\xff"));
+        if fs::create_dir(&weird_dst).is_err() || fs::write(weird_dst.join("probe"), b"").is_err() {
+            return; // APFS refuses non-UTF-8 names
+        }
+        fs::remove_file(weird_dst.join("probe")).unwrap();
+        let src = tmp.path().join("src");
+        fs::create_dir(&src).unwrap();
+        let (_k1, p1) = keys(tmp.path(), "k1");
+        let note = tmp.path().join("notes.txt");
+        fs::write(&note, b"non-utf8 folder body").unwrap();
+        pack_age(&[note], &src.join("notes.txt.age"), Format::SingleAge, &p1);
+        let k1 = tmp.path().join("k1.key");
+
+        let mut app = two_panels(&src, &weird_dst);
+        app.age_key_hist = vec![k1.clone()];
+        settle(&mut app);
+        cursor_on(&mut app, "notes.txt.age");
+        with(&mut app, KeyCode::F(6), KeyModifiers::ALT);
+        assert_eq!(age_form(&app).folder_source(), weird_dst);
+        assert!(age_form(&app).folder.text.contains('\u{fffd}'));
+        app.age_key_click(AgeKeyClick::Focus(1));
+        app.set_caret(2);
+        assert_eq!(
+            age_form(&app).folder_source(),
+            weird_dst,
+            "caret move kept exact path"
+        );
+
+        // Editing the text switches to typed text; restoring text restores prefill path.
+        app.set_line("typed-dir".into(), 0);
+        assert_eq!(age_form(&app).folder_source(), PathBuf::from("typed-dir"));
+        app.set_line(weird_dst.to_string_lossy().into_owned(), 0);
+        assert_eq!(age_form(&app).folder_source(), weird_dst);
+
+        // Unchanged prefill unpacks into the real non-UTF-8 directory, not its lossy string.
+        app.age_key_click(AgeKeyClick::Focus(0));
+        key(&mut app, KeyCode::Enter);
+        wait(&mut app);
+        settle(&mut app);
+        assert_eq!(
+            fs::read(weird_dst.join("notes.txt")).unwrap(),
+            b"non-utf8 folder body"
+        );
+        for e in fs::read_dir(tmp.path()).unwrap() {
+            let name = e.unwrap().file_name();
+            let bytes = name.as_os_str().as_bytes();
+            assert!(
+                !bytes.windows(3).any(|w| w == b"\xef\xbf\xbd"),
+                "lossy U+FFFD directory created: {name:?}"
+            );
+        }
     }
 }

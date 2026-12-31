@@ -223,6 +223,8 @@ enum Done {
     Packed(tc_core::Result<()>),
     /// Pack preflight (folder / target / public key) finished.
     PackChecked(pack::PackCheckOut),
+    /// Age identity load and `.age` header prechecks finished.
+    AgeKeyChecked(age::AgeKeyCheckOut),
     PasswordProbed(password::PasswordProbeOut),
     PasswordChecked(password::PasswordCheckOut),
 }

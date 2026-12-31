@@ -151,6 +151,17 @@ fn age_form(app: &App) -> &AgeKeyForm {
     }
 }
 
+fn wait_age_error(ctx: &egui::Context, app: &mut App, look: &mut Look) {
+    for _ in 0..5000 {
+        if matches!(&app.mode, Mode::AgeKey(f) if f.error.is_some()) {
+            return;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(1));
+        frame(ctx, app, look, vec![]);
+    }
+    panic!("age confirm worker did not return inline error to form");
+}
+
 struct Fixture {
     src: tempfile::TempDir,
     dst: tempfile::TempDir,
@@ -367,7 +378,7 @@ fn age_key_dialog_typing_browse_error_footer_clicks_and_width() {
 
     // Open button click with bad key shows inline red error and stays in dialog, width constant
     click_bottom_text(&ctx, &mut app, &mut look, "Open");
-    assert!(age_form(&app).error.is_some());
+    wait_age_error(&ctx, &mut app, &mut look);
     for _ in 0..3 {
         frame(&ctx, &mut app, &mut look, vec![]);
     }
@@ -405,7 +416,7 @@ fn age_key_dialog_typing_browse_error_footer_clicks_and_width() {
     );
     assert_eq!(age_form(&app).key.text, f.k2.to_string_lossy());
     click_text(&ctx, &mut app, &mut look, "F4 Unpack");
-    assert!(matches!(&app.mode, Mode::AgeKey(f) if f.error.is_some()));
+    wait_age_error(&ctx, &mut app, &mut look);
     assert!(!f.dst.path().join("d").exists());
 
     // Folder field typing via Event::Text after label click
