@@ -22,7 +22,7 @@ Ctrl+P          PROCESSES (like btop / task manager), of the
 Tab             switch panel
 Enter           open directory, archive or file (default app;
                 .log .csv .tsv .db .sqlite .sqlite3: tc's viewer;
-                .age archives ask for identity key first)
+                .age / encrypted .rar / .7z ask key or password)
 Backspace       parent directory
 Left            parent directory
 Right           open directory or archive
@@ -106,7 +106,8 @@ Shift+F10       the right-click menu by keyboard
 Dim entries     git-ignored (.gitignore, info/exclude, global
                 excludes) and .git dirs; local panels only
 Green entries   archive Enter / Right opens as directory
-                (zip, tar*, gz, bz2, xz, age; local only)
+                (zip, tar*, gz, bz2, xz, zst, lz4, br, rar, 7z,
+                cab, deb, rpm, jar, apk, age; local only)
 
 == Selection ==
 Insert          select entry, cursor moves down
@@ -206,11 +207,13 @@ Alt+F6          unpack marked archives (else the cursor one) into
                 a directory, by default the other panel's; refuses
                 when a top-level name exists there; links skipped;
                 if any .age archive is marked, one identity key
-                dialog first (key + Folder together)
+                dialog first (key + Folder together); encrypted
+                .rar / .7z ask for a password too
 Alt+Shift+F6    unpack each marked archive into a new directory
                 beside it, named without the ending (logs.tar.gz:
                 logs/); no question except identity key when any
-                marked archive is .age; refuses as Alt+F6
+                marked archive is .age, or password when a marked
+                .rar / .7z is encrypted; refuses as Alt+F6
 Alt+Enter       properties of marked entries, else the cursor
                 entry (F9 File): Unix mode, owner, group;
                 elsewhere read-only; local panels only
@@ -473,6 +476,47 @@ merges like tar xzf -; links are not extracted; source archives
 and source files are never deleted.
 
 F4 / Enter      open .age archive in a panel, or unpack into Folder
+Esc / F10       close";
+pub const HELP_PASSWORD: &str = "\
+== Fields ==
+Tab / Shift+Tab  move between Password and Folder (Folder
+                shown only on Alt+F6); Up / Down move too
+Left / Right     move caret; Home / End to start / end
+Backspace       delete before caret; Delete after caret
+Ctrl+U          clear focused field (Password or Folder)
+Ctrl+V          paste without line breaks (Shift+Insert too;
+                multi-character IME commits paste too)
+Click           a label focuses its row; buttons run Open /
+                Unpack / Cancel
+
+== Password ==
+Asked for .rar and .7z archives with encrypted headers or
+encrypted entries (unencrypted ones open or unpack without
+asking). Password is never saved to settings or history, never
+sent in error reports, and never drawn as text (only *). On OK
+the password is verified against every password-protected
+archive in the batch before anything is opened or written: a
+wrong password shows \"Wrong password\" inline and writes
+nothing. Esc / F10 / Cancel abort without saving anything.
+
+== Run ==
+Open (Enter, Right, double-click, or Ctrl+Left / Ctrl+Right on
+the archive in a panel opens this prompt; F4 / Enter / Open
+here confirms it): checks the password, then opens the archive
+in a read-only panel. F3/F4 view entries and F5 copies them out
+reuse this password without asking again (Ctrl+R inside the
+panel does not ask again; Backspace on .. leaves the archive
+to the real folder).
+Unpack (Alt+F6): unpacks all marked archives into Folder
+(relative to this panel's directory, absolute as is; a missing
+folder is created). Unpack (Alt+Shift+F6): unpacks each into a
+new folder beside it named after the archive without its ending
+(a.rar -> a/). When .age archives are also marked, the identity
+key dialog comes first, then this one. Links are not extracted;
+refuses when a top-level name already exists there; source
+archives are never deleted or overwritten. Local panels only.
+
+F4 / Enter      open .rar / .7z archive in a panel, or unpack
 Esc / F10       close";
 pub const HELP_FIND_FORM: &str = "\
 == Tabs ==
@@ -973,6 +1017,7 @@ pub fn help(mode: &Mode) -> (&'static str, &'static str) {
         Mode::Props(_) => ("Help: properties", HELP_PROPS),
         Mode::Pack(_) => ("Help: pack", HELP_PACK),
         Mode::AgeKey(_) => ("Help: decrypt age", HELP_AGE_KEY),
+        Mode::Password(_) => ("Help: archive password", HELP_PASSWORD),
         Mode::Found(_) => ("Help: found files", HELP_FOUND),
         Mode::Db(_) => ("Help: SQLite browser", HELP_DB),
         Mode::MultiRename(_) => ("Help: multi-rename", HELP_RENAME),
@@ -1087,14 +1132,14 @@ pub fn key_help(help: &str, label: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::{
-        HELP_AGE_KEY, HELP_EDIT, HELP_MAIN, HELP_PACK, HELP_VIEW, HelpLine, help_filter, help_line,
-        key_help,
+        HELP_AGE_KEY, HELP_EDIT, HELP_MAIN, HELP_PACK, HELP_PASSWORD, HELP_VIEW, HelpLine,
+        help_filter, help_line, key_help,
     };
 
     #[test]
     fn help_lines_split_and_filter_by_entry() {
         assert_eq!(help_line("== Move =="), HelpLine::Section("Move"));
-        for h in [HELP_PACK, HELP_AGE_KEY] {
+        for h in [HELP_PACK, HELP_AGE_KEY, HELP_PASSWORD] {
             let l = h
                 .lines()
                 .find(|l| l.starts_with("Tab / Shift+Tab"))

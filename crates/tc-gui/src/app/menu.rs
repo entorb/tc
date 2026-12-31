@@ -101,6 +101,12 @@ pub(super) const AGE_OPEN_FOOTER: [(&str, KeyCode, KeyModifiers); 3] =
 pub(super) const AGE_UNPACK_FOOTER: [(&str, KeyCode, KeyModifiers); 3] =
     [HELP, f("F4 Unpack", 4), CLOSE];
 
+pub(super) const PASSWORD_OPEN_FOOTER: [(&str, KeyCode, KeyModifiers); 3] =
+    [HELP, f("F4 Open", 4), CLOSE];
+
+pub(super) const PASSWORD_UNPACK_FOOTER: [(&str, KeyCode, KeyModifiers); 3] =
+    [HELP, f("F4 Unpack", 4), CLOSE];
+
 /// Multi-rename: F2-F6 show the tabs, F10 runs it (and closes), F9 cancels.
 pub(super) const RENAME_FOOTER: [(&str, KeyCode, KeyModifiers); 8] = [
     HELP,
@@ -544,6 +550,7 @@ impl App {
                         | Mode::Props(_)
                         | Mode::Pack(_)
                         | Mode::AgeKey(_)
+                        | Mode::Password(_)
                 ))
     }
 
@@ -617,6 +624,8 @@ impl App {
             Mode::Pack(_) => &PACK_FOOTER,
             Mode::AgeKey(f) if f.is_open() => &AGE_OPEN_FOOTER,
             Mode::AgeKey(_) => &AGE_UNPACK_FOOTER,
+            Mode::Password(f) if f.is_open() => &PASSWORD_OPEN_FOOTER,
+            Mode::Password(_) => &PASSWORD_UNPACK_FOOTER,
             Mode::Settings(_) => &SETTINGS_FOOTER,
             Mode::Ncdu(_) => &NCDU_FOOTER,
             Mode::Cmd(_) if self.ncdu.is_some() => &NCDU_FOOTER,

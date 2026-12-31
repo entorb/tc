@@ -7,7 +7,8 @@ use eframe::egui::{
 };
 use tc_gui::app::{
     AgeKeyClick, AgeKeyForm, App, BmClick, BookmarkForm, BookmarkRow, ConnForm, FilterForm,
-    FormRow, Mode, PackClick, PackForm, PropsForm, SettingsForm, VERSION,
+    FormRow, Mode, PackClick, PackForm, PasswordClick, PasswordForm, PropsForm, SettingsForm,
+    VERSION,
 };
 use tc_gui::fmt::{self, Dialog, dialog, input_dialog, ncdu_progress};
 use tc_gui::fmt::{ProcInfo, top_confirm, top_info};
@@ -35,6 +36,8 @@ pub(super) enum FormAct {
     Pack(PackClick),
     /// Age identity prompt click.
     AgeKey(AgeKeyClick),
+    /// Password prompt click.
+    Password(PasswordClick),
 }
 pub(super) fn overlays(ctx: &Context, app: &mut App, footer_top: f32) {
     let mut pressed = None;
@@ -58,6 +61,7 @@ pub(super) fn overlays(ctx: &Context, app: &mut App, footer_top: f32) {
         (None, Mode::Props(form)) => show_props(ctx, form),
         (None, Mode::Pack(form)) => show_pack(ctx, form, footer_top),
         (None, Mode::AgeKey(form)) => show_age_key(ctx, form, footer_top),
+        (None, Mode::Password(form)) => show_password(ctx, form, footer_top),
         (None, Mode::BookmarkEdit(form)) => show_bookmark_edit(ctx, form),
         (None, Mode::Filter(form)) => show_filter(ctx, form),
         (None, Mode::ConnEdit(form)) => show_conn_form(ctx, form),
@@ -132,6 +136,7 @@ pub(super) fn apply(app: &mut App, act: Option<FormAct>) {
         Some(FormAct::Editor) => app.rename_editor_changed(),
         Some(FormAct::Pack(c)) => app.pack_click(c),
         Some(FormAct::AgeKey(c)) => app.age_key_click(c),
+        Some(FormAct::Password(c)) => app.password_click(c),
         Some(FormAct::Pick(by, double)) => {
             let key = if by < 0 { KeyCode::Up } else { KeyCode::Down };
             for _ in 0..by.unsigned_abs() {
@@ -938,7 +943,7 @@ fn show_age_key(ctx: &Context, form: &AgeKeyForm, footer_top: f32) -> Option<For
         ui.label(RichText::new(form.subtitle()).color(MUTED));
         let fields = age_key_fields(ui, form);
         let error = pack_error(ui, form.error.as_deref());
-        let buttons = age_key_ok_cancel(ui, form.ok_label());
+        let buttons = prompt_ok_cancel(ui, form.ok_label());
         x.or(fields).or(error).or(buttons)
     })
 }
@@ -986,7 +991,7 @@ fn age_folder_row(ui: &mut Ui, form: &AgeKeyForm) -> Option<FormAct> {
     }
 }
 
-fn age_key_ok_cancel(ui: &mut Ui, ok: &str) -> Option<FormAct> {
+fn prompt_ok_cancel(ui: &mut Ui, ok: &str) -> Option<FormAct> {
     ui.separator();
     ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
         if pack_button(ui, ok) {
@@ -998,6 +1003,69 @@ fn age_key_ok_cancel(ui: &mut Ui, ok: &str) -> Option<FormAct> {
         }
     })
     .inner
+}
+
+fn show_password(ctx: &Context, form: &PasswordForm, footer_top: f32) -> Option<FormAct> {
+    modal_above_footer(ctx, "password", footer_top, |ui| {
+        ui.set_width(560.0);
+        let x = title_bar(ui, "Archive password");
+        ui.label(RichText::new(form.subtitle()).color(MUTED));
+        let fields = password_fields(ui, form);
+        let error = pack_error(ui, form.error.as_deref());
+        let buttons = prompt_ok_cancel(ui, form.ok_label());
+        x.or(fields).or(error).or(buttons)
+    })
+}
+
+fn password_fields(ui: &mut Ui, form: &PasswordForm) -> Option<FormAct> {
+    egui::Grid::new("password-fields")
+        .num_columns(2)
+        .spacing(vec2(12.0, 6.0))
+        .show(ui, |ui| {
+            let mut a = password_row(ui, form);
+            ui.end_row();
+            if form.has_folder() {
+                a = a.or(password_folder_row(ui, form));
+                ui.end_row();
+            }
+            a
+        })
+        .inner
+}
+
+fn password_row(ui: &mut Ui, form: &PasswordForm) -> Option<FormAct> {
+    let hit = pack_label(ui, "Password", form.focus == 0);
+    let masked = form.password_view();
+    let h = ui.spacing().interact_size.y;
+    // unfocused text_box with `secret`: renders stars and caret, never takes keys or focus
+    // away from App::on_key, so typed chars reach the real (hidden) password LineEdit.
+    let r = ui
+        .allocate_ui(vec2(PACK_FIELD_W, h), |ui| {
+            ui.set_width(PACK_FIELD_W);
+            text_box(ui, &masked, false)
+        })
+        .inner;
+    if hit || r.clicked() {
+        Some(FormAct::Password(PasswordClick::Focus(0)))
+    } else {
+        None
+    }
+}
+
+fn password_folder_row(ui: &mut Ui, form: &PasswordForm) -> Option<FormAct> {
+    let hit = pack_label(ui, "Folder", form.focus == 1);
+    let h = ui.spacing().interact_size.y;
+    let r = ui
+        .allocate_ui(vec2(PACK_FIELD_W, h), |ui| {
+            ui.set_width(PACK_FIELD_W);
+            text_box(ui, &form.folder, form.focus == 1)
+        })
+        .inner;
+    if hit || r.clicked() {
+        Some(FormAct::Password(PasswordClick::Focus(1)))
+    } else {
+        None
+    }
 }
 
 /// Form as a label | widget grid, the focused row's label highlighted, and the error under it.

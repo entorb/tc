@@ -90,12 +90,14 @@ fn level_valid(format: Format, level: u32) -> bool {
     let codec = match format {
         Format::Zip => return level <= 9,
         Format::SingleAge => return true,
+        Format::Rar | Format::SevenZ | Format::Cab | Format::Deb | Format::Rpm => return false,
         Format::Tar(c) | Format::Single(c) | Format::TarAge(c) => c,
     };
     match codec {
         Codec::None => true,
         Codec::Gz | Codec::Xz => level <= 9,
         Codec::Bz2 => bzip2::Compression::try_new(level).is_some(),
+        Codec::Zst | Codec::Lz4 | Codec::Br => false,
     }
 }
 
@@ -115,6 +117,9 @@ impl<W: Write> Enc<W> {
             Codec::Xz => Self::Xz(Box::new(
                 lzma_rust2::XzWriter::new(w, xz_options(opts.level, opts.extreme)).map_err(err)?,
             )),
+            Codec::Zst | Codec::Lz4 | Codec::Br => {
+                return Err(err("compression codec is read-only"));
+            }
         })
     }
 
@@ -160,6 +165,9 @@ pub fn pack(
     progress: &AtomicU64,
     cancel: &AtomicBool,
 ) -> Result<()> {
+    if !opts.format.can_pack() {
+        return Err(err("format is read-only: unpack only"));
+    }
     if !level_valid(opts.format, opts.level) {
         return Err(err(format!(
             "compression level out of range: {}",
@@ -213,6 +221,9 @@ pub fn pack(
             }
             _ => Err(err("age single-file format packs one regular file only")),
         },
+        Format::Rar | Format::SevenZ | Format::Cab | Format::Deb | Format::Rpm => {
+            Err(err("format is read-only: unpack only"))
+        }
     };
     if cancel.load(Ordering::Relaxed) {
         return Err(Error::Cancelled);

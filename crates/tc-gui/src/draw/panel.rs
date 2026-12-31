@@ -327,4 +327,31 @@ mod tests {
         p.toggle_select();
         assert_eq!(entry_color(&p, &get(&p, "a.zip")), MARK);
     }
+
+    #[test]
+    fn new_browsable_archive_suffixes_are_colored_green() {
+        let tmp = tempfile::tempdir().unwrap();
+        let names = [
+            "a.rar",
+            "b.7z",
+            "c.cab",
+            "d.deb",
+            "e.rpm",
+            "f.jar",
+            "g.apk",
+            "h.zst",
+            "i.tar.zst",
+            "i.tzst",
+            "j.lz4",
+            "k.br",
+        ];
+        for n in names {
+            std::fs::write(tmp.path().join(n), b"").unwrap();
+        }
+        let p = Panel::open(tmp.path()).unwrap();
+        for n in names {
+            let e = p.entries().iter().find(|e| e.name == n).unwrap();
+            assert_eq!(entry_color(&p, e), ARCHIVE, "{n}");
+        }
+    }
 }

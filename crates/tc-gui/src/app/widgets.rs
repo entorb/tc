@@ -125,6 +125,7 @@ impl Mode {
             Mode::Props(f) => text_row(&mut f.rows, f.focus),
             Mode::Pack(f) => f.line_mut(),
             Mode::AgeKey(f) => f.line_mut(),
+            Mode::Password(f) => f.line_mut(),
             Mode::BookmarkEdit(f) => f.line_mut(),
             Mode::Filter(f) => text_row(&mut f.rows, f.focus),
             Mode::ConnEdit(f) => text_row(&mut f.rows, f.focus),
@@ -166,6 +167,11 @@ impl App {
     pub fn set_line(&mut self, text: String, caret: usize) {
         let text = text.replace(['\r', '\n'], "");
         let Some(l) = self.field_mut() else { return };
+        if l.secret {
+            // masked fields never take widget text (it is only stars); caret still moves
+            self.set_caret(caret);
+            return;
+        }
         if l.text != text {
             l.replace(text, 0);
             self.on_key(KeyEvent::new(KeyCode::Null, KeyModifiers::NONE));

@@ -1,6 +1,7 @@
 use super::menu::{
     AGE_OPEN_FOOTER, AGE_UNPACK_FOOTER, DB_FOOTER, EDIT_FOOTER, FIND_FORM_FOOTER, FORM_FOOTER,
-    FOUND_FOOTER, Footer, PACK_FOOTER, RENAME_FOOTER, SETTINGS_FOOTER, SYNC_FOOTER, VIEW_FOOTER,
+    FOUND_FOOTER, Footer, PACK_FOOTER, PASSWORD_OPEN_FOOTER, PASSWORD_UNPACK_FOOTER, RENAME_FOOTER,
+    SETTINGS_FOOTER, SYNC_FOOTER, VIEW_FOOTER,
 };
 use super::*;
 use crate::KeyModifiers;
@@ -197,7 +198,7 @@ fn f10_quits_letters_start_quick_search() {
 
 #[test]
 fn footer_keys_are_documented_in_their_help() {
-    let screens: [(&Footer, &[&str]); 15] = [
+    let screens: [(&Footer, &[&str]); 17] = [
         (&DB_FOOTER, &[fmt::HELP_DB]),
         (&RENAME_FOOTER, &[fmt::HELP_RENAME]),
         (&FOOTER, &[fmt::HELP_MAIN]),
@@ -210,6 +211,8 @@ fn footer_keys_are_documented_in_their_help() {
         (&PACK_FOOTER, &[fmt::HELP_PACK]),
         (&AGE_OPEN_FOOTER, &[fmt::HELP_AGE_KEY]),
         (&AGE_UNPACK_FOOTER, &[fmt::HELP_AGE_KEY]),
+        (&PASSWORD_OPEN_FOOTER, &[fmt::HELP_PASSWORD]),
+        (&PASSWORD_UNPACK_FOOTER, &[fmt::HELP_PASSWORD]),
         (&SETTINGS_FOOTER, &[fmt::HELP_SETTINGS]),
         (&NCDU_FOOTER, &[fmt::HELP_NCDU]),
         (&TOP_FOOTER, &[fmt::HELP_TOP]),

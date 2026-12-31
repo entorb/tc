@@ -67,6 +67,11 @@ impl App {
                     paste_line(l, &text);
                 }
             }
+            Mode::Password(f) => {
+                if let Some(l) = f.line_mut() {
+                    paste_line(l, &text);
+                }
+            }
             Mode::Connecting(Connecting {
                 ask: Some((Prompt::Password(_), l)),
                 ..

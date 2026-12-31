@@ -16,6 +16,8 @@ mod sim_age;
 mod sim_footer;
 #[cfg(test)]
 mod sim_pack;
+#[cfg(test)]
+mod sim_password;
 use self::panel::draw_panel;
 mod lists;
 use self::lists::{draw_found, draw_ncdu, draw_sync, draw_top, status_line};
@@ -135,5 +137,8 @@ pub fn draw(ui: &mut Ui, app: &mut App, look: &mut Look) {
         }
     }
     overlays(ui.ctx(), app, footer_top);
+    if matches!(&app.mode, Mode::Password(f) if f.focus == 0) {
+        widgets::clear_field_active(ui.ctx());
+    }
     apply_field(ui.ctx(), app);
 }

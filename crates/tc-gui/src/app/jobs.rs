@@ -73,10 +73,23 @@ impl App {
         file: PathBuf,
         ids: Option<Arc<AgeIdentities>>,
     ) {
+        self.spawn_archive_keys(side, file, ids, None);
+    }
+
+    pub(super) fn spawn_archive_keys(
+        &mut self,
+        side: usize,
+        file: PathBuf,
+        ids: Option<Arc<AgeIdentities>>,
+        password: Option<Vec<u8>>,
+    ) {
         let total = std::fs::metadata(&file).map_or(1, |m| m.len());
         let f = file.clone();
         self.spawn("Listing", file, total, false, move |progress, cancel| {
-            Done::Listed(side, Archive::open_with_age(&f, ids, progress, cancel))
+            Done::Listed(
+                side,
+                Archive::open_with_keys(&f, ids, password, progress, cancel),
+            )
         });
     }
 
@@ -282,6 +295,8 @@ impl App {
             Done::HostFiles(Some(host)) => self.paste_with(host),
             Done::HostFiles(None) => {}
             Done::PackChecked(out) => self.pack_checked(out, work_cancelled),
+            Done::PasswordProbed(out) => self.password_probed(out, work_cancelled, &path),
+            Done::PasswordChecked(out) => self.password_checked(out, work_cancelled),
             Done::Props(result) | Done::Packed(result) => {
                 let error = result.err().filter(|e| !matches!(e, Error::Cancelled));
                 self.finish(error.map(|e| e.to_string()));

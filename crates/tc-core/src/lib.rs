@@ -46,6 +46,10 @@ pub enum Error {
     Pattern(String),
     #[error("archive: {0}")]
     Archive(String),
+    #[error("archive is password-protected")]
+    PasswordRequired,
+    #[error("wrong archive password")]
+    BadPassword,
     #[error("{0}")]
     Remote(String),
     #[error("{0}")]

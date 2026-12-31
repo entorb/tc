@@ -1,12 +1,14 @@
-//! Read-only archive browsing: zip, tar (plain, gz, bz2, xz) and single `.gz`, `.bz2`, `.xz` files.
+//! Read-only archive browsing: zip (incl. `.jar`, `.apk`), tar (plain, gz, bz2, xz, zst), 7z, rar,
+//! cab, deb, rpm and single `.gz`, `.bz2`, `.xz`, `.zst`, `.lz4`, `.br` files.
 //!
 //! The entry list is read once; file data is only streamed out on demand. Entry names are
 //! sanitized when listed (absolute paths and `..` are dropped), only regular files and
 //! directories are ever written, so extraction cannot leave its target (zip-slip).
 
 use std::collections::HashMap;
+use std::fmt;
 use std::fs::{self, File};
-use std::io::{self, BufReader, Read, Write};
+use std::io::{self, BufReader, Read, Seek, SeekFrom, Write};
 use std::path::{Component, Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
@@ -14,12 +16,22 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use crate::ops;
 pub use tempfile::TempDir;
+use zeroize::Zeroize;
 
 use crate::panel::Entry;
 use crate::{Error, Result, io_err};
 
 mod age;
+mod cab;
+mod deb;
+#[cfg(test)]
+mod golden;
+mod lz4;
 mod pack;
+mod rar;
+mod rpm;
+mod sevenz;
+mod zstd;
 pub use age::{AgeIdentities, validate_pub_file};
 pub use pack::{PackOptions, pack};
 
@@ -29,6 +41,9 @@ pub enum Codec {
     Gz,
     Bz2,
     Xz,
+    Zst,
+    Lz4,
+    Br,
 }
 
 /// Supported archive kinds; a new backend (SSH, FTP) would add its own listing and extraction.
@@ -42,10 +57,15 @@ pub enum Format {
     TarAge(Codec),
     /// One raw file, age-encrypted without tar or compression wrapper.
     SingleAge,
+    Rar,
+    SevenZ,
+    Cab,
+    Deb,
+    Rpm,
 }
 
 /// Archive name endings, longest first where one ends another (`.tar.gz` before `.gz`).
-const SUFFIXES: [(&str, Format); 15] = [
+const SUFFIXES: [(&str, Format); 27] = [
     (".tar.gz.age", Format::TarAge(Codec::Gz)),
     (".tar.xz.age", Format::TarAge(Codec::Xz)),
     (".age", Format::SingleAge),
@@ -57,10 +77,22 @@ const SUFFIXES: [(&str, Format); 15] = [
     (".tbz", Format::Tar(Codec::Bz2)),
     (".tar.xz", Format::Tar(Codec::Xz)),
     (".txz", Format::Tar(Codec::Xz)),
+    (".tar.zst", Format::Tar(Codec::Zst)),
+    (".tzst", Format::Tar(Codec::Zst)),
+    (".zst", Format::Single(Codec::Zst)),
     (".tar", Format::Tar(Codec::None)),
     (".gz", Format::Single(Codec::Gz)),
     (".bz2", Format::Single(Codec::Bz2)),
     (".xz", Format::Single(Codec::Xz)),
+    (".lz4", Format::Single(Codec::Lz4)),
+    (".br", Format::Single(Codec::Br)),
+    (".rar", Format::Rar),
+    (".7z", Format::SevenZ),
+    (".cab", Format::Cab),
+    (".deb", Format::Deb),
+    (".rpm", Format::Rpm),
+    (".jar", Format::Zip),
+    (".apk", Format::Zip),
 ];
 
 impl Format {
@@ -78,6 +110,17 @@ impl Format {
     pub fn is_age(self) -> bool {
         matches!(self, Format::TarAge(_) | Format::SingleAge)
     }
+
+    /// Whether `pack` can create archives of this format (the rest are read-only).
+    pub fn can_pack(self) -> bool {
+        match self {
+            Format::Zip | Format::SingleAge => true,
+            Format::Tar(c) | Format::Single(c) | Format::TarAge(c) => {
+                matches!(c, Codec::None | Codec::Gz | Codec::Bz2 | Codec::Xz)
+            }
+            Format::Rar | Format::SevenZ | Format::Cab | Format::Deb | Format::Rpm => false,
+        }
+    }
 }
 
 fn split(name: &Path) -> Option<(String, Format)> {
@@ -87,6 +130,12 @@ fn split(name: &Path) -> Option<(String, Format)> {
     // the ending is ASCII, so it is as long in the original name
     let stem = n.get(..n.len().checked_sub(suffix.len())?)?;
     Some((stem.to_owned(), *f))
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum ItemSource {
+    Main,
+    Control,
 }
 
 #[derive(Debug)]
@@ -100,6 +149,22 @@ pub struct Item {
     pub is_dir: bool,
     /// Symlink or hard link: listed, never extracted.
     pub link: bool,
+    /// Which stream of a multi-part archive (`.deb`) holds it.
+    src: ItemSource,
+}
+
+struct ArchivePassword(Vec<u8>);
+
+impl Drop for ArchivePassword {
+    fn drop(&mut self) {
+        self.0.zeroize();
+    }
+}
+
+impl fmt::Debug for ArchivePassword {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("<redacted>")
+    }
 }
 
 #[derive(Debug)]
@@ -108,6 +173,7 @@ pub struct Archive {
     format: Format,
     pub items: Vec<Item>,
     identities: Option<Arc<AgeIdentities>>,
+    password: Option<Arc<ArchivePassword>>,
 }
 
 fn err(e: impl ToString) -> Error {
@@ -122,6 +188,12 @@ impl<R: Read> Read for Counting<'_, R> {
         let n = self.0.read(buf)?;
         self.1.fetch_add(n as u64, Ordering::Relaxed);
         Ok(n)
+    }
+}
+
+impl<R: Seek> Seek for Counting<'_, R> {
+    fn seek(&mut self, pos: SeekFrom) -> io::Result<u64> {
+        self.0.seek(pos)
     }
 }
 
@@ -185,6 +257,31 @@ fn unix_time(secs: u64) -> Option<SystemTime> {
     UNIX_EPOCH.checked_add(Duration::from_secs(secs))
 }
 
+/// DOS date and time bitfields (as in CAB).
+fn dos_fields_time(date: u16, time: u16) -> Option<SystemTime> {
+    let year = ((date >> 9) & 0x7f) + 1980;
+    let d = zip::DateTime::from_date_and_time(
+        year,
+        ((date >> 5) & 0x0f) as u8,
+        (date & 0x1f) as u8,
+        ((time >> 11) & 0x1f) as u8,
+        ((time >> 5) & 0x3f) as u8,
+        ((time & 0x1f) * 2) as u8,
+    )
+    .ok()?;
+    dos_time(d)
+}
+
+fn unix_ts_time(secs: i64, nanos: u32) -> Option<SystemTime> {
+    if secs >= 0 {
+        UNIX_EPOCH.checked_add(Duration::new(secs as u64, nanos))
+    } else {
+        UNIX_EPOCH
+            .checked_sub(Duration::from_secs(secs.unsigned_abs()))?
+            .checked_add(Duration::from_nanos(u64::from(nanos)))
+    }
+}
+
 fn copy_capped(
     r: &mut impl Read,
     w: &mut impl Write,
@@ -240,7 +337,67 @@ fn decode<'a>(codec: Codec, f: BufReader<impl Read + 'a>) -> Box<dyn Read + 'a> 
         Codec::Gz => Box::new(flate2::bufread::MultiGzDecoder::new(f)),
         Codec::Bz2 => Box::new(bzip2::bufread::MultiBzDecoder::new(f)),
         Codec::Xz => Box::new(lzma_rust2::XzReader::new(f, true)),
+        Codec::Zst => Box::new(zstd::MultiZstd::new(f)),
+        Codec::Lz4 => Box::new(lz4::Lz4Multi::new(f)),
+        Codec::Br => Box::new(brotli::Decompressor::new(f, 4096)),
     }
+}
+
+fn tar_item(
+    h: &tar::Header,
+    t: tar::EntryType,
+    name: &[u8],
+    index: usize,
+    src: ItemSource,
+    prefix: &str,
+) -> Option<Item> {
+    let link = t.is_symlink() || t.is_hard_link();
+    // pax headers, devices etc. are not shown
+    if !(t.is_dir() || t.is_file() || link) {
+        return None;
+    }
+    let path = sanitize(name)?;
+    Some(Item {
+        path: format!("{prefix}{path}"),
+        index,
+        size: h.size().unwrap_or(0),
+        modified: h.mtime().ok().and_then(unix_time),
+        is_dir: t.is_dir(),
+        link,
+        src,
+    })
+}
+
+/// Streams tar entries listed in `files` (by raw tar entry ordinal) into their targets.
+fn extract_tar_into(
+    stream: Box<dyn Read + '_>,
+    files: &HashMap<usize, (PathBuf, &Item)>,
+    limit: u64,
+    progress: &AtomicU64,
+    cancel: &AtomicBool,
+) -> Result<()> {
+    if files.is_empty() {
+        return Ok(());
+    }
+    let mut left = files.len();
+    let mut tar = tar::Archive::new(stream);
+    for (i, e) in tar.entries().map_err(err)?.enumerate() {
+        if left == 0 {
+            break;
+        }
+        if cancel.load(Ordering::Relaxed) {
+            return Err(Error::Cancelled);
+        }
+        let mut e = e.map_err(err)?;
+        if let Some(f) = files.get(&i) {
+            write_file(&mut e, &f.0, f.1.modified, limit, progress, cancel)?;
+            left -= 1;
+        }
+    }
+    if cancel.load(Ordering::Relaxed) {
+        return Err(Error::Cancelled);
+    }
+    Ok(())
 }
 
 impl Archive {
@@ -263,7 +420,7 @@ impl Archive {
 
     /// Read the entry list; `progress` counts compressed bytes read (tar, xz).
     pub fn open(file: &Path, progress: &AtomicU64, cancel: &AtomicBool) -> Result<Self> {
-        Self::open_with_age(file, None, progress, cancel)
+        Self::open_with_keys(file, None, None, progress, cancel)
     }
 
     /// Like [`Archive::open`], decrypting `.age` archives with `identities`.
@@ -273,35 +430,87 @@ impl Archive {
         progress: &AtomicU64,
         cancel: &AtomicBool,
     ) -> Result<Self> {
+        Self::open_with_keys(file, identities, None, progress, cancel)
+    }
+
+    /// Like [`Archive::open`], with `identities` for `.age` and a UTF-8 `password` for
+    /// password-protected `.rar` / `.7z`. The password is kept in memory only (wiped on drop),
+    /// reused for later extraction of entries from this archive, and redacted from `Debug`.
+    pub fn open_with_keys(
+        file: &Path,
+        identities: Option<Arc<AgeIdentities>>,
+        password: Option<Vec<u8>>,
+        progress: &AtomicU64,
+        cancel: &AtomicBool,
+    ) -> Result<Self> {
         let format = Format::detect(file).ok_or_else(|| err("unknown archive type"))?;
         if format.is_age() && identities.is_none() {
             return Err(err("identity key required"));
         }
+        let password = password.map(|p| Arc::new(ArchivePassword(p)));
         let mut a = Self {
             file: file.to_owned(),
             format,
             items: Vec::new(),
             identities,
+            password,
         };
-        a.items = match format {
-            Format::Zip => a.list_zip()?,
-            Format::Tar(c) | Format::TarAge(c) => a.list_tar(c, progress, cancel)?,
-            Format::Single(_) | Format::SingleAge => {
-                let name = file.file_stem().unwrap_or_default().to_string_lossy();
-                let path = sanitize(name.as_bytes()).ok_or_else(|| err("bad file name"))?;
-                let modified = fs::metadata(file).and_then(|m| m.modified()).ok();
-                // size inside is unknown without decompressing everything
-                vec![Item {
-                    path,
-                    index: 0,
-                    size: 0,
-                    modified,
-                    is_dir: false,
-                    link: false,
-                }]
-            }
-        };
+        a.items = a.list_items(progress, cancel)?;
         Ok(a)
+    }
+
+    /// Whether `.rar` or `.7z` `file` needs a password to open or to read some entries.
+    pub fn needs_password(file: &Path, cancel: &AtomicBool) -> Result<bool> {
+        if cancel.load(Ordering::Relaxed) {
+            return Err(Error::Cancelled);
+        }
+        match Format::detect(file) {
+            Some(Format::SevenZ) => sevenz::needs_password(file, cancel),
+            Some(Format::Rar) => rar::needs_password(file, cancel),
+            _ => Ok(false),
+        }
+    }
+
+    /// Checks a password for `.rar` or `.7z` `file` (bounded work: headers plus at most
+    /// part of one encrypted member). Returns `Error::BadPassword` when it does not fit.
+    pub fn verify_password(file: &Path, password: &[u8], cancel: &AtomicBool) -> Result<()> {
+        if cancel.load(Ordering::Relaxed) {
+            return Err(Error::Cancelled);
+        }
+        match Format::detect(file) {
+            Some(Format::SevenZ) => sevenz::verify_password(file, password, cancel),
+            Some(Format::Rar) => rar::verify_password(file, password, cancel),
+            _ => Ok(()),
+        }
+    }
+
+    fn list_items(&self, progress: &AtomicU64, cancel: &AtomicBool) -> Result<Vec<Item>> {
+        match self.format {
+            Format::Zip => self.list_zip(),
+            Format::Tar(c) | Format::TarAge(c) => self.list_tar(c, progress, cancel),
+            Format::Single(_) | Format::SingleAge => self.list_single(),
+            Format::SevenZ => sevenz::list(self, progress, cancel),
+            Format::Rar => rar::list(self, progress, cancel),
+            Format::Cab => cab::list(self, progress, cancel),
+            Format::Deb => deb::list(self, progress, cancel),
+            Format::Rpm => rpm::list(self, progress, cancel),
+        }
+    }
+
+    fn list_single(&self) -> Result<Vec<Item>> {
+        let name = self.file.file_stem().unwrap_or_default().to_string_lossy();
+        let path = sanitize(name.as_bytes()).ok_or_else(|| err("bad file name"))?;
+        let modified = fs::metadata(&self.file).and_then(|m| m.modified()).ok();
+        // size inside is unknown without decompressing everything
+        Ok(vec![Item {
+            path,
+            index: 0,
+            size: 0,
+            modified,
+            is_dir: false,
+            link: false,
+            src: ItemSource::Main,
+        }])
     }
 
     fn list_zip(&self) -> Result<Vec<Item>> {
@@ -318,6 +527,7 @@ impl Archive {
                     modified: e.last_modified().and_then(dos_time),
                     is_dir: e.is_dir(),
                     link: e.is_symlink(),
+                    src: ItemSource::Main,
                 });
             }
         }
@@ -333,22 +543,15 @@ impl Archive {
                 return Err(Error::Cancelled);
             }
             let e = e.map_err(err)?;
-            let (h, t) = (e.header(), e.header().entry_type());
-            let link = t.is_symlink() || t.is_hard_link();
-            // pax headers, devices etc. are not shown
-            if !(t.is_dir() || t.is_file() || link) {
-                continue;
-            }
-            if let Some(path) = sanitize(&e.path_bytes()) {
-                items.push(Item {
-                    path,
-                    index,
-                    size: h.size().unwrap_or(0),
-                    modified: h.mtime().ok().and_then(unix_time),
-                    is_dir: t.is_dir(),
-                    link,
-                });
-            }
+            let item = tar_item(
+                e.header(),
+                e.header().entry_type(),
+                &e.path_bytes(),
+                index,
+                ItemSource::Main,
+                "",
+            );
+            items.extend(item);
         }
         Ok(items)
     }
@@ -446,6 +649,16 @@ impl Archive {
         for d in &dirs {
             fs::create_dir_all(d).map_err(io_err(d))?;
         }
+        self.extract_from_map(&files, limit, progress, cancel)
+    }
+
+    fn extract_from_map(
+        &self,
+        files: &HashMap<usize, (PathBuf, &Item)>,
+        limit: u64,
+        progress: &AtomicU64,
+        cancel: &AtomicBool,
+    ) -> Result<()> {
         let put = |r: &mut dyn Read, (target, it): &(PathBuf, &Item)| {
             write_file(r, target, it.modified, limit, progress, cancel)
         };
@@ -461,18 +674,7 @@ impl Archive {
                 }
             }
             Format::Tar(c) | Format::TarAge(c) => {
-                let mut left = files.len();
-                let mut tar = tar::Archive::new(self.stream(c, &sink)?);
-                for (i, e) in tar.entries().map_err(err)?.enumerate() {
-                    if left == 0 {
-                        break;
-                    }
-                    let mut e = e.map_err(err)?;
-                    if let Some(f) = files.get(&i) {
-                        put(&mut e, f)?;
-                        left -= 1;
-                    }
-                }
+                extract_tar_into(self.stream(c, &sink)?, files, limit, progress, cancel)?;
             }
             Format::Single(c) => {
                 let mut r = self.stream(c, &sink)?;
@@ -486,6 +688,11 @@ impl Archive {
                     put(&mut r, f)?;
                 }
             }
+            Format::SevenZ => sevenz::extract(self, files, limit, progress, cancel)?,
+            Format::Rar => rar::extract(self, files, limit, progress, cancel)?,
+            Format::Cab => cab::extract(self, files, limit, progress, cancel)?,
+            Format::Deb => deb::extract(self, files, limit, progress, cancel)?,
+            Format::Rpm => rpm::extract(self, files, limit, progress, cancel)?,
         }
         Ok(())
     }
@@ -739,5 +946,184 @@ mod tests {
         assert_eq!(s("a.b.zip").as_deref(), Some("a.b"));
         assert_eq!(s("x.txt.xz").as_deref(), Some("x.txt"));
         assert_eq!(s("x.txt"), None);
+    }
+}
+
+#[cfg(test)]
+mod extra_format_tests {
+    use super::*;
+
+    fn no() -> (AtomicU64, AtomicBool) {
+        (AtomicU64::new(0), AtomicBool::new(false))
+    }
+
+    #[test]
+    fn new_suffix_detection_stem_and_can_pack() {
+        let d = |n: &str| Format::detect(Path::new(n));
+        assert_eq!(d("x.rar"), Some(Format::Rar));
+        assert_eq!(d("x.7Z"), Some(Format::SevenZ));
+        assert_eq!(d("x.TAR.ZST"), Some(Format::Tar(Codec::Zst)));
+        assert_eq!(d("x.tzst"), Some(Format::Tar(Codec::Zst)));
+        assert_eq!(d("x.zst"), Some(Format::Single(Codec::Zst)));
+        assert_eq!(d("x.lz4"), Some(Format::Single(Codec::Lz4)));
+        assert_eq!(d("x.br"), Some(Format::Single(Codec::Br)));
+        assert_eq!(d("x.cab"), Some(Format::Cab));
+        assert_eq!(d("x.deb"), Some(Format::Deb));
+        assert_eq!(d("x.rpm"), Some(Format::Rpm));
+        assert_eq!(d("x.jar"), Some(Format::Zip));
+        assert_eq!(d("x.apk"), Some(Format::Zip));
+        let s = |n: &str| Format::stem(Path::new(n));
+        assert_eq!(s("a.tar.zst").as_deref(), Some("a"));
+        assert_eq!(s("a.tzst").as_deref(), Some("a"));
+        assert_eq!(s("app.apk").as_deref(), Some("app"));
+
+        for ok in [
+            Format::Zip,
+            Format::Tar(Codec::None),
+            Format::Tar(Codec::Gz),
+            Format::Tar(Codec::Bz2),
+            Format::Tar(Codec::Xz),
+            Format::Single(Codec::Gz),
+            Format::TarAge(Codec::Xz),
+            Format::SingleAge,
+        ] {
+            assert!(ok.can_pack(), "{ok:?} should pack");
+        }
+        for ro in [
+            Format::Rar,
+            Format::SevenZ,
+            Format::Cab,
+            Format::Deb,
+            Format::Rpm,
+            Format::Tar(Codec::Zst),
+            Format::Single(Codec::Zst),
+            Format::Tar(Codec::Lz4),
+            Format::Single(Codec::Lz4),
+            Format::Tar(Codec::Br),
+            Format::Single(Codec::Br),
+            Format::TarAge(Codec::Zst),
+        ] {
+            assert!(!ro.can_pack(), "{ro:?} must not pack");
+        }
+    }
+
+    #[test]
+    fn pack_read_only_formats_create_nothing() {
+        let tmp = tempfile::tempdir().unwrap();
+        let src = tmp.path().join("src.txt");
+        fs::write(&src, b"hello").unwrap();
+        let formats = [
+            Format::Rar,
+            Format::SevenZ,
+            Format::Cab,
+            Format::Deb,
+            Format::Rpm,
+            Format::Tar(Codec::Zst),
+            Format::Single(Codec::Zst),
+            Format::Single(Codec::Lz4),
+            Format::Single(Codec::Br),
+            Format::TarAge(Codec::Lz4),
+        ];
+        for format in formats {
+            let target = tmp.path().join("out.bin");
+            let (p, c) = no();
+            let opts = PackOptions {
+                format,
+                ..PackOptions::default()
+            };
+            assert!(
+                pack(std::slice::from_ref(&src), &target, opts, &p, &c).is_err(),
+                "{format:?}"
+            );
+            assert!(!target.exists());
+            assert_eq!(fs::read_dir(tmp.path()).unwrap().count(), 1, "{format:?}");
+        }
+    }
+
+    #[test]
+    fn lz4_multiframe_and_br_single_streams() {
+        let tmp = tempfile::tempdir().unwrap();
+        let data1 = b"first frame payload ".repeat(100);
+        let data2 = b"second frame payload ".repeat(120);
+        let mut enc1 = lz4_flex::frame::FrameEncoder::new(Vec::new());
+        enc1.write_all(&data1).unwrap();
+        let f1 = enc1.finish().unwrap();
+        let mut enc2 = lz4_flex::frame::FrameEncoder::new(Vec::new());
+        enc2.write_all(&data2).unwrap();
+        let f2 = enc2.finish().unwrap();
+        let mut both = f1;
+        both.extend_from_slice(&f2);
+        let lz = tmp.path().join("log.txt.lz4");
+        fs::write(&lz, &both).unwrap();
+        let a = Archive::open(&lz, &AtomicU64::new(0), &AtomicBool::new(false)).unwrap();
+        assert_eq!(a.list("")[0].name, "log.txt");
+        let (_t, f) = a
+            .extract_temp(
+                "log.txt",
+                u64::MAX,
+                &AtomicU64::new(0),
+                &AtomicBool::new(false),
+            )
+            .unwrap();
+        let mut expected = data1;
+        expected.extend_from_slice(&data2);
+        assert_eq!(fs::read(f).unwrap(), expected);
+
+        let plain = b"brotli stream content with repeats: abcabcabc".repeat(200);
+        let mut reader = brotli::CompressorReader::new(&plain[..], 4096, 5, 22);
+        let mut br_bytes = Vec::new();
+        reader.read_to_end(&mut br_bytes).unwrap();
+        let br_path = tmp.path().join("page.html.br");
+        fs::write(&br_path, &br_bytes).unwrap();
+        let a = Archive::open(&br_path, &AtomicU64::new(0), &AtomicBool::new(false)).unwrap();
+        let (_t, f) = a
+            .extract_temp(
+                "page.html",
+                u64::MAX,
+                &AtomicU64::new(0),
+                &AtomicBool::new(false),
+            )
+            .unwrap();
+        assert_eq!(fs::read(f).unwrap(), plain);
+        assert!(
+            a.extract_temp(
+                "page.html",
+                100,
+                &AtomicU64::new(0),
+                &AtomicBool::new(false)
+            )
+            .is_err()
+        );
+    }
+
+    #[test]
+    fn tar_zst_multi_frame_archive_lists_and_unpacks() {
+        let mut b = tar::Builder::new(Vec::new());
+        let body = b"inside tar zst".to_vec();
+        let mut h = tar::Header::new_gnu();
+        h.set_size(body.len() as u64);
+        h.set_mode(0o644);
+        h.set_cksum();
+        b.append_data(&mut h, "sub/f.txt", &body[..]).unwrap();
+        let raw = b.into_inner().unwrap();
+        let c1 = ruzstd::encoding::compress_to_vec(
+            &raw[..raw.len() / 2],
+            ruzstd::encoding::CompressionLevel::Fastest,
+        );
+        let c2 = ruzstd::encoding::compress_to_vec(
+            &raw[raw.len() / 2..],
+            ruzstd::encoding::CompressionLevel::Fastest,
+        );
+        let mut all = c1;
+        all.extend_from_slice(&c2);
+        let tmp = tempfile::tempdir().unwrap();
+        let p = tmp.path().join("pkg.tar.zst");
+        fs::write(&p, &all).unwrap();
+        let a = Archive::open(&p, &AtomicU64::new(0), &AtomicBool::new(false)).unwrap();
+        assert_eq!(a.list("sub")[0].name, "f.txt");
+        let dest = tmp.path().join("out");
+        a.unpack(&dest, &AtomicU64::new(0), &AtomicBool::new(false))
+            .unwrap();
+        assert_eq!(fs::read(dest.join("sub/f.txt")).unwrap(), body);
     }
 }

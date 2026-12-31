@@ -1,12 +1,11 @@
 //! age key prompts (open / unpack `.age`), native key file pickers, key history stepping.
 
 use super::widgets::{edit_key, step_focus};
-use super::{App, Done, Mode, PackForm};
+use super::{App, Mode, PackForm, PasswordPurpose, is_pw_path};
 use crate::{KeyCode, KeyEvent, KeyModifiers};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, AtomicU64};
-use tc_core::archive::{AgeIdentities, Archive, Format};
+use tc_core::archive::{AgeIdentities, Format};
 use tc_core::cmdline::LineEdit;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -140,29 +139,13 @@ fn pick_native(app: &App, title: &str, current: &str) -> Option<PathBuf> {
         .pick_file()
 }
 
-fn open_any(f: &Path, ids: &Arc<AgeIdentities>, cancel: &AtomicBool) -> tc_core::Result<Archive> {
-    let sink = AtomicU64::new(0);
-    if is_age_path(f) {
-        Archive::open_with_age(f, Some(ids.clone()), &sink, cancel)
-    } else {
-        Archive::open(f, &sink, cancel)
-    }
-}
-
-fn unpack_into(
-    f: &Path,
-    ids: &Arc<AgeIdentities>,
-    dest: &Path,
-    progress: &AtomicU64,
-    cancel: &AtomicBool,
-) -> tc_core::Result<()> {
-    open_any(f, ids, cancel)?.unpack(dest, progress, cancel)
-}
-
 impl App {
     pub(super) fn open_archive_path(&mut self, side: usize, file: PathBuf) {
         if is_age_path(&file) {
             return self.age_prompt_open(AgeKeyPurpose::Open { side }, vec![file]);
+        }
+        if is_pw_path(&file) {
+            return self.probe_passwords(PasswordPurpose::Open { side }, vec![file], None, None);
         }
         self.spawn_archive(side, file);
     }
@@ -312,39 +295,26 @@ impl App {
                 self.spawn_archive_with(side, file, Some(ids));
             }
             AgeKeyPurpose::UnpackHere | AgeKeyPurpose::UnpackTo => {
-                self.age_spawn_unpack(form, ids);
+                if form.targets.iter().any(|f| is_pw_path(f))
+                    && let Some(pw_purpose) = Self::unpack_purpose(form.purpose)
+                {
+                    let folder = form.has_folder().then(|| form.folder.text.clone());
+                    self.probe_passwords(pw_purpose, form.targets.clone(), Some(ids), folder);
+                } else {
+                    self.age_spawn_unpack(form, ids);
+                }
             }
         }
         Ok(())
     }
 
     fn age_spawn_unpack(&mut self, form: &AgeKeyForm, ids: Arc<AgeIdentities>) {
-        let targets = form.targets.clone();
-        let unpack_to = form.has_folder();
-        let dest = if unpack_to {
-            self.panels[self.active].path().join(&form.folder.text)
+        let dest = if form.has_folder() {
+            Some(self.panels[self.active].path().join(&form.folder.text))
         } else {
-            form.targets
-                .first()
-                .map_or_else(PathBuf::new, |f| f.with_file_name(""))
+            None
         };
-        self.spawn(
-            "Unpacking",
-            dest.clone(),
-            u64::MAX,
-            false,
-            move |progress, cancel| {
-                Done::Packed(targets.iter().try_for_each(|f| {
-                    if unpack_to {
-                        unpack_into(f, &ids, &dest, progress, cancel)
-                    } else {
-                        let stem = Format::stem(f).filter(|s| !s.is_empty());
-                        let sub = f.with_file_name(stem.unwrap_or_else(|| "unpacked".into()));
-                        unpack_into(f, &ids, &sub, progress, cancel)
-                    }
-                }))
-            },
-        );
+        self.spawn_unpack_to(form.targets.clone(), dest, Some(ids), None, Vec::new());
     }
 }
 

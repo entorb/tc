@@ -120,6 +120,14 @@ pub(super) fn take_field_edit(ctx: &Context) -> Option<(String, usize)> {
     ctx.data_mut(|d| d.remove_temp(slot))
 }
 
+/// Masked password row owns all keys itself: drop any `field_active` flag and widget edit
+/// slot left by another field earlier in this frame (mouse focus switch between rows).
+pub(super) fn clear_field_active(ctx: &Context) {
+    let flag = field_flag_id(ctx);
+    ctx.data_mut(|d| d.remove_temp::<u64>(flag));
+    take_field_edit(ctx);
+}
+
 /// Edit of the focused field goes into the app's prompt.
 pub(super) fn apply_field(ctx: &Context, app: &mut App) {
     if let Some((text, caret)) = take_field_edit(ctx) {

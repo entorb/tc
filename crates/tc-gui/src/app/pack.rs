@@ -2,12 +2,13 @@
 //! unpack archives; local panels only.
 
 use super::widgets::{edit_key, step_focus};
-use super::{AgeKeyPurpose, App, Done, Mode, Op, history_step, is_age_path};
+use super::{
+    AgeKeyPurpose, App, Done, Mode, Op, PasswordPurpose, history_step, is_age_path, is_pw_path,
+};
 use crate::{KeyCode, KeyEvent, KeyModifiers};
 use std::ffi::{OsStr, OsString};
 use std::path::{Path, PathBuf};
-use std::sync::atomic::AtomicU64;
-use tc_core::archive::{self, Archive, Codec, Format, PackOptions};
+use tc_core::archive::{self, Codec, Format, PackOptions};
 use tc_core::cmdline::LineEdit;
 
 const LOCAL: &str = "Pack and unpack work on local panels only.";
@@ -134,7 +135,15 @@ fn level_table(f: Format) -> Option<(&'static [&'static str], &'static [u32], us
         Format::Tar(Codec::None)
         | Format::Single(Codec::None)
         | Format::TarAge(Codec::None)
-        | Format::SingleAge => None,
+        | Format::SingleAge
+        | Format::Tar(Codec::Zst | Codec::Lz4 | Codec::Br)
+        | Format::TarAge(Codec::Zst | Codec::Lz4 | Codec::Br)
+        | Format::Single(Codec::Zst | Codec::Lz4 | Codec::Br)
+        | Format::Rar
+        | Format::SevenZ
+        | Format::Cab
+        | Format::Deb
+        | Format::Rpm => None,
     }
 }
 
@@ -771,7 +780,7 @@ impl App {
             .collect();
         if archives.is_empty() {
             self.mode = Mode::Message(
-                "No archive marked (.zip, .tar, .tar.gz, .tar.bz2, .tar.xz, .gz, .bz2, .xz, .tar.gz.age, .tar.xz.age, .age)."
+                "No archive marked (.zip, .tar*, .gz, .bz2, .xz, .zst, .lz4, .br, .rar, .7z, .cab, .deb, .rpm, .jar, .apk, .age)."
                     .into(),
             );
         }
@@ -779,7 +788,8 @@ impl App {
     }
 
     /// Alt+F6: asks the directory the marked archives (else the cursor one) are unpacked into;
-    /// with any `.age` archive marked, one identity key dialog comes first.
+    /// with any `.age` archive marked, one identity key dialog comes first; encrypted `.rar` /
+    /// `.7z` also bring up the password prompt (both prompts when both are marked).
     pub(super) fn unpack_open(&mut self) {
         let archives = self.marked_archives();
         if archives.is_empty() {
@@ -788,50 +798,34 @@ impl App {
         if archives.iter().any(|f| is_age_path(f)) {
             return self.age_prompt_open(AgeKeyPurpose::UnpackTo, archives);
         }
+        if archives.iter().any(|f| is_pw_path(f)) {
+            return self.probe_passwords(PasswordPurpose::UnpackTo, archives, None, None);
+        }
         let text = self.pack_dir().to_string_lossy().into_owned();
         self.mode = Mode::Transfer(Op::Unpack, archives, LineEdit::from(text));
     }
 
     /// Alt+Shift+F6: each marked archive into a new directory next to it, named after the
-    /// archive without its ending (`logs.tar.gz` into `logs/`), without asking (except age key).
+    /// archive without its ending (`logs.tar.gz` into `logs/`), without asking (except age
+    /// identity key or `.rar` / `.7z` password).
     pub(super) fn unpack_here(&mut self) {
         let archives = self.marked_archives();
-        let Some(first) = archives.first() else {
+        if archives.is_empty() {
             return;
-        };
+        }
         if archives.iter().any(|f| is_age_path(f)) {
             return self.age_prompt_open(AgeKeyPurpose::UnpackHere, archives);
         }
-        let path = first.with_file_name("");
-        self.spawn(
-            "Unpacking",
-            path,
-            u64::MAX,
-            false,
-            move |progress, cancel| {
-                Done::Packed(archives.iter().try_for_each(|f| {
-                    let stem = Format::stem(f).filter(|s| !s.is_empty());
-                    let dest = f.with_file_name(stem.unwrap_or_else(|| "unpacked".into()));
-                    Archive::open(f, &AtomicU64::new(0), cancel)?.unpack(&dest, progress, cancel)
-                }))
-            },
-        );
+        if archives.iter().any(|f| is_pw_path(f)) {
+            return self.probe_passwords(PasswordPurpose::UnpackHere, archives, None, None);
+        }
+        self.spawn_unpack_to(archives, None, None, None, Vec::new());
     }
 
     /// Enter in the unpack prompt: unpack in a worker; a relative `text` is in this panel.
     pub(super) fn unpack_run(&mut self, srcs: Vec<PathBuf>, text: &str) {
         let dest = self.panels[self.active].path().join(text);
-        self.spawn(
-            "Unpacking",
-            dest.clone(),
-            u64::MAX,
-            false,
-            move |progress, cancel| {
-                Done::Packed(srcs.iter().try_for_each(|f| {
-                    Archive::open(f, &AtomicU64::new(0), cancel)?.unpack(&dest, progress, cancel)
-                }))
-            },
-        );
+        self.spawn_unpack_to(srcs, Some(dest), None, None, Vec::new());
     }
 }
 

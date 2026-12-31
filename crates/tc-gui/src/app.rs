@@ -35,6 +35,7 @@ mod link;
 mod menu;
 mod pack;
 mod panel_filter;
+mod password;
 mod paste;
 mod path_edit;
 mod popular;
@@ -59,6 +60,8 @@ pub use menu::{
 };
 pub use pack::{PackClick, PackForm};
 pub use panel_filter::FilterForm;
+pub use password::{PasswordClick, PasswordForm};
+pub(in crate::app) use password::{PasswordPurpose, is_pw_path};
 pub use props::PropsForm;
 pub use report::report;
 use report::reported;
@@ -197,6 +200,8 @@ pub enum Mode {
     Pack(Box<PackForm>),
     /// Identity key prompt for opening / unpacking `.age` files.
     AgeKey(Box<AgeKeyForm>),
+    /// Password prompt for encrypted `.rar` / `.7z` files.
+    Password(Box<PasswordForm>),
 }
 
 enum Done {
@@ -218,6 +223,8 @@ enum Done {
     Packed(tc_core::Result<()>),
     /// Pack preflight (folder / target / public key) finished.
     PackChecked(pack::PackCheckOut),
+    PasswordProbed(password::PasswordProbeOut),
+    PasswordChecked(password::PasswordCheckOut),
 }
 
 pub struct App {
@@ -519,6 +526,7 @@ impl App {
             Mode::Props(form) => self.props_key(key, form),
             Mode::Pack(form) => self.pack_key(key, form),
             Mode::AgeKey(form) => self.age_key_key(key, form),
+            Mode::Password(form) => self.password_key(key, form),
             Mode::Transfer(op, targets, mut text) => match key.code {
                 KeyCode::Enter | KeyCode::Esc if self.drop_dest.is_some() => {
                     self.drop_key(key.code, &targets, &text.text);
